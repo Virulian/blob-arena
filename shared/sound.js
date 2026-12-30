@@ -72,6 +72,8 @@ function hiss(a, from, to, focus, time, vol, delay = 0) {
   source.start(t, Math.random()); source.stop(t + time + 0.02);
 }
 
+const lift = link => 2 ** (Math.min(link, 8) * 2 / 12);   // up a whole tone per link
+
 const SOUNDS = {
   // Hitting a surface: a soft pat when gentle, a big wet slap when hard.
   splat(a, hard) {
@@ -79,13 +81,14 @@ const SOUNDS = {
     hiss(a, lerp(700, 1500, hard), 260, 1.2, lerp(0.06, 0.26, hard), lerp(0.06, 0.8, hard ** 1.5));
     if (hard > 0.7) tone(a, 'sine', 130, 330, 0.2, 0.25, 0.16);   // and he springs back
   },
-  tongue(a) { hiss(a, 900, 3800, 2.5, 0.1, 0.6); tone(a, 'sine', 420, 1100, 0.08, 0.15); },
+  // `link`: how far into a chain he is. Every link sounds a step higher.
+  tongue(a, link = 0) { const up = lift(link); hiss(a, 900 * up, 3800 * up, 2.5, 0.1, 0.6); tone(a, 'sine', 420 * up, 1100 * up, 0.08, 0.15 + 0.1 * Math.min(link, 1)); },
   // Crunch, crunch, gulp, then a note that belongs to the color.
-  eat(a, color) {
+  eat(a, color, link = 0) {
     hiss(a, 2400, 700, 1.5, 0.05, 0.9); hiss(a, 1700, 450, 1.5, 0.07, 0.9, 0.07);
     tone(a, 'triangle', 200, 90, 0.09, 0.4);
     tone(a, 'sine', 300, 120, 0.09, 0.4, 0.14); tone(a, 'sine', 130, 380, 0.09, 0.35, 0.22);
-    const note = 523 * 2 ** ([0, 2, 4, 7, 9, 12][color] / 12);
+    const note = 523 * 2 ** ([0, 2, 4, 7, 9, 12][color] / 12) * lift(link);
     tone(a, 'sine', note, note, 0.4, 0.22, 0.16); tone(a, 'sine', note * 2, note * 2, 0.25, 0.08, 0.16);
   },
   hurt(a) { tone(a, 'square', 330, 95, 0.24, 0.16); hiss(a, 1300, 300, 1, 0.18, 0.5); },

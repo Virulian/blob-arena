@@ -70,15 +70,40 @@ function buy(u) {
   return true;
 }
 
+// For testing: every upgrade at its most. `tested` holds the goo and levels from before, and the
+// same button puts them back.
+let tested = null;
+const maxButton = document.getElementById('maxAll');
+const maxLevels = () => Object.fromEntries(UPGRADES.map(u => [u.id, u.max]));
+
+function setLevels(to) {
+  const before = now.health;
+  Object.assign(levels, to);
+  applyUpgrades();
+  if (slime.act !== 'down') slime.health = clamp(slime.health + Math.max(now.health - before, 0), 0, now.health);
+}
+function nameMaxButton() {
+  maxButton.textContent = tested ? 'Put my upgrades back' : 'Max upgrades';
+  maxButton.title = tested ? 'Back to the goo and upgrades from before the test' : 'For testing: every upgrade at its highest level';
+}
+maxButton.addEventListener('click', () => {
+  if (tested) { goo = tested.goo; crumbs = 0; setLevels(tested.levels); tested = null; }
+  else { tested = { goo, levels: { ...levels } }; setLevels(maxLevels()); }
+  nameMaxButton(); saveShop();
+});
+
 function loadShop() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(`${SAVE_NAME}Shop`)) || {}; } catch {}
   const whole = (v, most) => (Number.isFinite(v) ? clamp(Math.floor(v), 0, most) : 0);
+  const levelsOf = from => Object.fromEntries(UPGRADES.map(u => [u.id, whole(from?.[u.id], u.max)]));
   goo = whole(saved.goo, 1e9);
-  for (const u of UPGRADES) levels[u.id] = whole(saved.levels?.[u.id], u.max);
+  if (saved.tested) tested = { goo: whole(saved.tested.goo, 1e9), levels: levelsOf(saved.tested.levels) };
+  Object.assign(levels, tested ? maxLevels() : levelsOf(saved.levels));
+  nameMaxButton();
 }
 function saveShop() {
-  try { localStorage.setItem(`${SAVE_NAME}Shop`, JSON.stringify({ goo, levels })); } catch {}
+  try { localStorage.setItem(`${SAVE_NAME}Shop`, JSON.stringify({ goo, levels, tested })); } catch {}
 }
 addEventListener('pagehide', saveShop);
 setInterval(saveShop, 5000);
@@ -125,6 +150,7 @@ wipe.addEventListener('click', () => {
   if (!sure) { askWipe(true); return; }
   askWipe(false);
   goo = crumbs = 0; bestTime = 0;
+  tested = null; nameMaxButton();
   for (const u of UPGRADES) levels[u.id] = 0;
   saveShop(); reset();
 });

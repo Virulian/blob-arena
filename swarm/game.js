@@ -22,6 +22,7 @@ const TUNE = {
   pullAccel: 6000,
   pullMaxSpeed: 1300,
   flingKeep: 0.45,         // how much of the flight speed he keeps after the bite
+  chainRush: 0.25,         // each link of a chain is this much faster than the first grapple
   shoveRange: 95,          // the bite pushes other triangles this close away
   mealHeal: 1,
   // Spitting slime in between
@@ -62,6 +63,7 @@ const SLIDERS = {
     ['pullAccel', 'Pull acceleration', 1000, 12000, 100, plain],
     ['pullMaxSpeed', 'Top flight speed', 400, 2500, 50, speed],
     ['flingKeep', 'Slide after a bite', 0, 1, 0.05, percent],
+    ['chainRush', 'Speed-up per chain link', 0, 1, 0.05, percent],
     ['shoveRange', 'Bite shove range', 0, 300, 5, px],
     ['mealHeal', 'Health per meal', 0, 10, 0.5, plain],
   ],
@@ -101,6 +103,7 @@ const SLIDERS = {
 const W = 1280, H = 720, ZOOM = 1.25;           // the canvas, and how much the world is magnified
 const ROOM_W = W / ZOOM, ROOM_H = H / ZOOM;     // so this much of the world fits on screen
 const EDGE = 34, ENEMY_R = 14, STEP = 1 / 120;  // EDGE: how close he gets to the sides
+const RUSH_MAX = 3;                             // a chain never gets more than this many times faster
 const COMBO_FULL = 10;                          // the combo bonus stops growing after this many
 const DOWN_TIME = 2.4;                          // how long he lies there after losing
 
@@ -113,7 +116,7 @@ const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 
 let mode = 'title';        // title | play | paused
-let slime, foes, spits, trail, rings, bits, numbers, spawnIn, freeze, jolt, totals, bestTime = 0;
+let slime, foes, spits, trail, rings, wake, bits, numbers, spawnIn, freeze, jolt, totals, bestTime = 0;
 
 // The slime's place on the floor is (x, feet). His middle, slime.y, is above that by his
 // own size and the height of his hop. Everything measures distances along the floor.
@@ -126,7 +129,7 @@ function reset() {
     cool: 1, spitIn: 0.5, safe: 0,
     act: null, t: 0, grapple: null,
   });
-  foes = []; spits = []; trail = []; rings = []; bits = []; numbers = [];
+  foes = []; spits = []; trail = []; rings = []; wake = []; bits = []; numbers = [];
   spawnIn = 0.3; freeze = 0; jolt = 0;
   totals = { time: 0, eaten: 0, popped: 0, combo: 0 };
 }
@@ -259,8 +262,9 @@ function lineTo(e) {
 }
 
 // Shoots the tongue along the line with the most triangles on it. Between equal lines, at
-// the healthiest one, since a bite finishes any of them. `combo` is what he ate so far.
-function startGrapple(combo) {
+// the healthiest one, since a bite finishes any of them. `combo` is what he ate so far, and
+// `link` counts the grapples before this one in the chain. Each link is faster than the last.
+function startGrapple(combo, link = 0) {
   let target = null, best = -Infinity;
   for (const e of foes) {
     const d = away(slime, e);
@@ -268,8 +272,8 @@ function startGrapple(combo) {
     const score = lineTo(e).length * 10 + e.health / TUNE.enemyHealth * 2 + d / now.grappleRange;
     if (score > best) { target = e; best = score; }
   }
-  slime.grapple = target && { target, phase: 'out', reach: 0, t: 0, combo, first: combo === 0, healed: 0 };
-  if (target) sound('tongue');
+  slime.grapple = target && { target, phase: 'out', reach: 0, t: 0, combo, link, pace: Math.min(1 + TUNE.chainRush * link, RUSH_MAX), healed: 0 };
+  if (target) sound('tongue', link);
 }
 
 function updateGrapple(dt) {
@@ -277,14 +281,14 @@ function updateGrapple(dt) {
   g.t += dt;
   if (!foes.includes(g.target)) {   // a spit that was still flying got it first
     const others = foes.filter(e => e.caught).sort((a, b) => away(p, b) - away(p, a));
-    if (!others.length) { startGrapple(g.combo); return; }
+    if (!others.length) { startGrapple(g.combo, g.link); return; }
     g.target = others[0];
   }
   const e = g.target, dx = e.x - p.x, dy = e.feet - 12 - p.y, d = Math.hypot(dx, dy) || 1;
   p.coilX = p.mawX = dx / d; p.coilY = p.mawY = dy / d;
   p.gazeX = p.mawX; p.gazeY = p.mawY;
   if (g.phase === 'out') {
-    g.reach += TUNE.tongueSpeed * dt;
+    g.reach += TUNE.tongueSpeed * g.pace * dt;
     for (const o of lineTo(e)) if (!o.caught && away(p, o) <= g.reach) { o.caught = true; sound('latch'); }
     if (e.caught) { g.phase = 'wind'; g.t = 0; }
   }
@@ -295,9 +299,9 @@ function updateGrapple(dt) {
     o.x += uy * off; o.feet -= ux * off;
   }
   if (g.phase === 'wind') {
-    const time = TUNE.windTime / (g.first ? 1 : 2);   // quicker within a chain
+    const time = TUNE.windTime / (g.link ? 2 * g.pace : 1);   // quicker within a chain
     p.wind = clamp(g.t / (time || 0.01), 0, 1);
-    if (p.wind === 1) { g.phase = 'pull'; g.speed = 400; g.from = away(p, e) || 1; p.wind = 0; }
+    if (p.wind === 1) { g.phase = 'pull'; g.speed = 400 * g.pace; g.from = away(p, e) || 1; p.wind = 0; }
   }
   if (g.phase !== 'pull') {
     p.mx *= Math.exp(-14 * dt); p.my *= Math.exp(-14 * dt);
@@ -308,7 +312,8 @@ function updateGrapple(dt) {
   e.x += (clamp(e.x, EDGE, ROOM_W - EDGE) - e.x) * drag;
   e.feet += (clamp(e.feet, EDGE + 14, ROOM_H - 12) - e.feet) * drag;
   const far = away(p, e) || 0.01, fx = (e.x - p.x) / far, fy = (e.feet - p.feet) / far;
-  g.speed = Math.min(g.speed + TUNE.pullAccel * dt, TUNE.pullMaxSpeed);
+  g.speed = Math.min(g.speed + TUNE.pullAccel * g.pace ** 2 * dt, TUNE.pullMaxSpeed * g.pace);
+  if (g.link) wake.push({ x: p.x, y: p.y, slime: p.slime, life: 1 });
   p.mx = fx * g.speed; p.my = fy * g.speed;
   const k = clamp(1 - far / g.from, 0, 1);
   p.height = Math.max(p.height * Math.exp(-20 * dt), 4 * 16 * k * (1 - k));
@@ -332,9 +337,9 @@ function chomp(e) {
   p.health += healed; g.healed += healed;
   totals.eaten++; totals.combo = Math.max(totals.combo, g.combo);
   earn(TUNE.gooEat * worth, e.x + 26, e.feet - 44);
-  freeze = TUNE.hitStop / 2; jolt = Math.max(jolt, 0.5);
+  freeze = TUNE.hitStop / 2 / g.pace; jolt = Math.max(jolt, 0.5);
   burst(e.x, e.feet - 14, shade(e.slime, MAIN), 10);
-  sound('eat', SLIMES.indexOf(e.slime));
+  sound('eat', SLIMES.indexOf(e.slime), g.link);
 }
 
 // The end of the line: eats what is left on the tongue, shoves the rest away and slides on.
@@ -344,7 +349,8 @@ function land(dx, dy) {
   p.x = g.target.x; p.feet = g.target.feet;
   chomp(g.target);
   p.grapple = null; p.cool = now.grappleEvery; p.safe = Math.max(p.safe, 0.35);
-  p.mx = dx * g.speed * TUNE.flingKeep; p.my = dy * g.speed * TUNE.flingKeep;
+  const slide = Math.min(g.speed, TUNE.pullMaxSpeed * 1.4) * TUNE.flingKeep;
+  p.mx = dx * slide; p.my = dy * slide;
   touch(p, 'down', 700);
   trail.push({ x: p.x, feet: p.feet, slime: p.slime, size: 2, life: 1 });
   if (now.landDamage > 0) { rings.push({ x: p.x, feet: p.feet, t: 0 }); sound('slam', 0.4 + now.landDamage / 40); }
@@ -356,8 +362,8 @@ function land(dx, dy) {
   }
   if (g.healed >= 0.1) number(`+${Math.round(g.healed * 10) / 10} health`, p.x, p.feet - 88, 20, COLORS.text);
   if (g.combo > 1) number(`Combo x${g.combo}`, p.x, p.feet - 110, 22 + 2 * Math.min(g.combo, 10), COLORS.tongue);
-  freeze = TUNE.hitStop; jolt = 1;
-  if (Math.random() < now.chain) startGrapple(g.combo);
+  freeze = TUNE.hitStop / g.pace; jolt = 1;
+  if (Math.random() < now.chain) startGrapple(g.combo, g.link + 1);
 }
 
 // Spits at the closest triangle, aiming at where it is about to be.
@@ -468,6 +474,8 @@ function update(dt) {
   updateSpits(dt);
   updateSlime(slime, dt);
   for (const t of trail) t.life -= dt / (2.5 + 5 * now.trailSlow);
+  for (const w of wake) w.life -= dt / 0.22;
+  wake = wake.filter(w => w.life > 0);
   for (const ring of rings) ring.t += dt / 0.35;
   rings = rings.filter(ring => ring.t < 1);
   trail = trail.filter(t => t.life > 0);
@@ -546,6 +554,11 @@ function drawTongue() {
 
 function drawHero() {
   const p = slime;
+  // The tail he pulls behind him in a chain.
+  for (const w of wake) {
+    ctx.beginPath(); ctx.arc(w.x, w.y, BLOB_R * (0.25 + 0.65 * w.life), 0, 7);
+    ctx.fillStyle = shade(w.slime, LIGHT, 0.22 * w.life); ctx.fill();
+  }
   drawTongue();
   // Blinks while nothing can hurt him.
   if (p.act !== 'down' && !p.grapple && p.safe > 0.35 && Math.floor(p.safe * 14) % 2) ctx.globalAlpha = 0.45;

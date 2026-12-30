@@ -8,17 +8,21 @@ const DEFAULTS = { ...TUNE };
 const panel = document.getElementById('panel'), stage = document.getElementById('stage');
 const copyButton = document.getElementById('copy'), copyText = document.getElementById('copyText');
 const rows = new Map();
+const folds = [], foldButton = document.getElementById('fold');   // the slider groups, each folds open and closed
 const changedKeys = () => [...rows.keys()].filter(k => TUNE[k] !== DEFAULTS[k]);
 
 function setTune(key, value) {
   TUNE[key] = value;
-  const { row, input, output, was, show } = rows.get(key);
+  const { row, input, output, was, show, fold } = rows.get(key);
   const changed = value !== DEFAULTS[key];
   input.value = value;
   output.textContent = show(value);
   input.setAttribute('aria-valuetext', show(value));
   row.classList.toggle('changed', changed);
   was.style.visibility = changed ? 'visible' : 'hidden';   // keeps its space, so rows never shift mid-drag
+  // A closed group still tells how many of its sliders were changed.
+  const n = fold.keys.filter(k => TUNE[k] !== DEFAULTS[k]).length;
+  fold.note.textContent = n ? `${n} changed` : '';
   copyButton.disabled = document.getElementById('resetAll').disabled = !changedKeys().length;
   copyText.hidden = true;
 }
@@ -29,14 +33,29 @@ function saveTune() {
   try { localStorage.setItem(`${SAVE_NAME}Tune`, JSON.stringify(changed)); } catch {}
 }
 
+// Which groups are open is kept between visits.
+function foldChanged() {
+  foldButton.textContent = folds.some(f => f.box.open) ? 'Close all' : 'Open all';
+  try { localStorage.setItem(`${SAVE_NAME}Open`, JSON.stringify(folds.filter(f => f.box.open).map(f => f.name))); } catch {}
+}
+foldButton.addEventListener('click', () => {
+  const open = !folds.some(f => f.box.open);
+  for (const f of folds) f.box.open = open;
+});
+
 function buildPanel() {
-  let saved = {};
+  let saved = {}, open = [];
+  try { open = JSON.parse(localStorage.getItem(`${SAVE_NAME}Open`)) || []; } catch {}
   try { saved = JSON.parse(localStorage.getItem(`${SAVE_NAME}Tune`)) || {}; } catch {}
 
   for (const [group, items] of Object.entries(SLIDERS)) {
-    const h = document.createElement('h2');
-    h.textContent = group;
-    document.getElementById('sliders').append(h);
+    const box = document.createElement('details');
+    box.innerHTML = `<summary>${group}<span></span></summary>`;
+    box.open = Array.isArray(open) && open.includes(group);
+    box.addEventListener('toggle', foldChanged);
+    const fold = { name: group, box, note: box.querySelector('span'), keys: items.map(i => i[0]) };
+    folds.push(fold);
+    document.getElementById('sliders').append(box);
     for (const [key, name, min, max, step, show] of items) {
       const row = document.createElement('div');
       row.className = 'row';
@@ -44,14 +63,15 @@ function buildPanel() {
         <button class="was" title="Put back the original value">was ${show(DEFAULTS[key])}</button><output></output></div>
         <input type="range" id="t-${key}" min="${min}" max="${max}" step="${step}">`;
       const [input, output, was] = ['input', 'output', '.was'].map(q => row.querySelector(q));
-      rows.set(key, { row, input, output, was, show });
+      rows.set(key, { row, input, output, was, show, fold });
       input.addEventListener('input', () => { setTune(key, Number(input.value)); saveTune(); });
       was.addEventListener('click', () => { setTune(key, DEFAULTS[key]); saveTune(); });
-      document.getElementById('sliders').append(row);
+      box.append(row);
       const v = saved[key];
       setTune(key, Number.isFinite(v) ? clamp(v, min, max) : DEFAULTS[key]);
     }
   }
+  foldChanged();
   saveTune();   // forget saved values that match the defaults by now
 }
 

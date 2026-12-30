@@ -10,6 +10,7 @@ Open `index.html` in a browser.
 - Pause: Space
 - Start over: R
 - Sound on or off: M
-- Show or hide the sliders: T
+- Show or hide the sliders: T. Click a group's name to open or close it
+- Try every upgrade at its highest level: Max upgrades, above the sliders. The same button puts yours back
 
 The fight is `game.js`, with its numbers in `TUNE` at the top. The upgrades and the shop are `shop.js`. The slime, the sounds and the slider panel are in `../shared`.
