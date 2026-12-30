@@ -1,16 +1,10 @@
-# Blob Arena
+# Blob demos
 
-A small browser game prototype: a slime blob grapples, eats and flings itself between triangles.
+Small browser game prototypes starring the same slime. `index.html` is the menu.
 
-Play it at https://blob.sexyiceberg.com (needs a mouse and keyboard).
+Play them at https://blob.sexyiceberg.com
 
-- Move: A / D or the arrow keys
-- Jump: tap Space for a small hop, press longer for a full jump, press again in the air to double jump
-- Wall jump: hit either side of the arena in the air to stick for a moment, then jump off it. This gives the double jump back
-- Grapple: hold the mouse button to slow time and aim, let go to eat the ringed triangle
-- Cancel a grapple: jump
-- Drop through a platform: S or Down
-- Practice mode with live tuning sliders: T
-- Sound on or off: M (volume is a slider in practice mode)
+- [`arena`](arena): Blob Arena. Jump, stick to walls and grapple triangles to eat them.
+- [`battler`](battler): Blob Battler. A side-scrolling auto-battler, for now only the fight.
 
-The whole game is `index.html`. The numbers that set how it feels are in the `TUNE` block near the top.
+To add a demo, put it in its own folder and add it to the `DEMOS` list in `index.html`.

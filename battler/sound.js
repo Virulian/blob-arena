@@ -1,0 +1,114 @@
+'use strict';
+
+// Every sound is made here from tones and noise, with no files. From Blob Arena.
+
+let audio = null;          // made on the first key or click, because browsers require one
+let muted = false;
+try { muted = localStorage.getItem('blobBattlerMuted') === 'yes'; } catch {}
+
+function makeAudio(ac) {
+  const out = ac.createGain(), limit = ac.createDynamicsCompressor(), muffle = ac.createBiquadFilter();
+  muffle.type = 'lowpass'; muffle.frequency.value = 18000;
+  limit.threshold.value = -10; limit.knee.value = 6; limit.ratio.value = 12; limit.attack.value = 0.001;
+  muffle.connect(limit); limit.connect(out); out.connect(ac.destination);
+  const noise = ac.createBuffer(1, ac.sampleRate, ac.sampleRate), data = noise.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const a = { ac, out, muffle, noise, voices: {}, lastPlayed: {}, paused: false };
+
+  // Sounds that run all the time, silent until updateSound turns them up.
+  const voice = (name, source, pitch, last) => {
+    const gain = ac.createGain();
+    gain.gain.value = 0; last.connect(gain); gain.connect(muffle); source.start();
+    a.voices[name] = { gain: gain.gain, pitch };
+  };
+  for (const [name, q] of [['wind', 0.8], ['slide', 2.5]]) {
+    const source = ac.createBufferSource(), band = ac.createBiquadFilter();
+    source.buffer = noise; source.loop = true;
+    band.type = 'bandpass'; band.Q.value = q; source.connect(band);
+    voice(name, source, band.frequency, band);
+  }
+  for (const [name, type] of [['daze', 'sine'], ['slow', 'triangle']]) {
+    const source = ac.createOscillator();
+    source.type = type;
+    voice(name, source, source.frequency, source);
+  }
+  return a;
+}
+
+const loudness = () => 1.3 * TUNE.volume ** 2;
+
+function wakeAudio() {
+  try {
+    if (!audio) audio = makeAudio(new AudioContext());
+    else if (audio.ac.state === 'suspended' && !audio.paused) audio.ac.resume();
+  } catch {}   // no sound on this device, so the game plays silently
+}
+
+function fadeInOut(a, vol, t, time) {
+  const gain = a.ac.createGain();
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.008, time / 4));
+  gain.gain.exponentialRampToValueAtTime(vol * 0.06, t + time);
+  gain.gain.linearRampToValueAtTime(0, t + time + 0.015);   // no click at the end
+  gain.connect(a.muffle);
+  return gain;
+}
+
+// A note that slides from one pitch to another while it fades.
+function tone(a, type, from, to, time, vol, delay = 0) {
+  const t = a.ac.currentTime + delay, osc = a.ac.createOscillator();
+  osc.type = type;
+  osc.frequency.setValueAtTime(from, t); osc.frequency.exponentialRampToValueAtTime(to, t + time);
+  osc.connect(fadeInOut(a, vol, t, time)); osc.start(t); osc.stop(t + time + 0.02);
+}
+
+// A burst of noise around a sliding pitch. Higher focus sounds more like a note.
+function hiss(a, from, to, focus, time, vol, delay = 0) {
+  const t = a.ac.currentTime + delay, source = a.ac.createBufferSource(), band = a.ac.createBiquadFilter();
+  source.buffer = a.noise; source.loop = true;
+  band.type = 'bandpass'; band.Q.value = focus;
+  band.frequency.setValueAtTime(from, t); band.frequency.exponentialRampToValueAtTime(to, t + time);
+  source.connect(band); band.connect(fadeInOut(a, vol, t, time));
+  source.start(t, Math.random()); source.stop(t + time + 0.02);
+}
+
+const SOUNDS = {
+  // Hitting a surface: a soft pat when gentle, a big wet slap when hard.
+  splat(a, hard) {
+    tone(a, 'triangle', lerp(210, 170, hard), lerp(120, 60, hard), lerp(0.08, 0.24, hard), lerp(0.05, 0.6, hard ** 1.5));
+    hiss(a, lerp(700, 1500, hard), 260, 1.2, lerp(0.06, 0.26, hard), lerp(0.06, 0.8, hard ** 1.5));
+    if (hard > 0.7) tone(a, 'sine', 130, 330, 0.2, 0.25, 0.16);   // and he springs back
+  },
+  tongue(a) { hiss(a, 900, 3800, 2.5, 0.1, 0.6); tone(a, 'sine', 420, 1100, 0.08, 0.15); },
+  // Crunch, crunch, gulp, then a note that belongs to the color.
+  eat(a, color) {
+    hiss(a, 2400, 700, 1.5, 0.05, 0.9); hiss(a, 1700, 450, 1.5, 0.07, 0.9, 0.07);
+    tone(a, 'triangle', 200, 90, 0.09, 0.4);
+    tone(a, 'sine', 300, 120, 0.09, 0.4, 0.14); tone(a, 'sine', 130, 380, 0.09, 0.35, 0.22);
+    const note = 523 * 2 ** ([0, 2, 4, 7, 9, 12][color] / 12);
+    tone(a, 'sine', note, note, 0.4, 0.22, 0.16); tone(a, 'sine', note * 2, note * 2, 0.25, 0.08, 0.16);
+  },
+  hurt(a) { tone(a, 'square', 330, 95, 0.24, 0.16); hiss(a, 1300, 300, 1, 0.18, 0.5); },
+  over(a) { [392, 330, 262, 196].forEach((f, i) => tone(a, 'triangle', f, f * 0.94, i < 3 ? 0.2 : 0.6, 0.35, 0.2 + i * 0.19)); },
+  wake(a) { tone(a, 'sine', 480, 1150, 0.09, 0.3); tone(a, 'sine', 700, 1500, 0.1, 0.25, 0.09); },
+  // One soft footstep of a hop.
+  step(a) { tone(a, 'sine', 240, 150, 0.06, 0.07); },
+  // Body slam: the harder it is, the deeper and longer.
+  slam(a, hard) {
+    tone(a, 'triangle', lerp(240, 170, hard), 70, 0.16, 0.5); hiss(a, 1400, 300, 1.2, 0.13, 0.55);
+  },
+  ko(a) { tone(a, 'triangle', 620, 180, 0.22, 0.25); hiss(a, 2200, 600, 1.5, 0.08, 0.4); },
+};
+
+function sound(name, ...args) {
+  if (!audio || muted || audio.ac.state !== 'running') return;
+  const now = audio.ac.currentTime;
+  if (now - (audio.lastPlayed[name] ?? -1) < 0.05) return;   // never the same one twice at once
+  audio.lastPlayed[name] = now;
+  SOUNDS[name](audio, ...args);
+}
+
+function setMuted(on) {
+  muted = on;
+  try { localStorage.setItem('blobBattlerMuted', on ? 'yes' : 'no'); } catch {}
+}

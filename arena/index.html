@@ -1,0 +1,1554 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blob Arena</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
+  body { display: flex; }
+  #stage { position: relative; flex: 1; min-width: 0; min-height: 0; }
+  canvas { display: block; position: absolute; inset: 0; margin: auto; cursor: crosshair; touch-action: none; }
+
+  #panel { box-sizing: border-box; width: 340px; height: 100%; padding: 16px 18px; overflow-y: auto;
+           background: #171c29; color: #eef2ff; border-left: 1px solid #39415a;
+           font: 14px/1.4 "Segoe UI", system-ui, sans-serif; user-select: none; }
+  #panel[hidden] { display: none; }
+  #panel h1 { margin: 0 0 12px; font-size: 20px; }
+  #panel h2 { margin: 20px 0 8px; font-size: 15px; color: #ffd9a0; }
+  .row { margin-bottom: 10px; }
+  .row .head { display: flex; align-items: baseline; gap: 8px; }
+  .row .head { white-space: nowrap; }
+  .row label { flex: 1; }
+  .row output { font-variant-numeric: tabular-nums; }
+  .row input { width: 100%; margin: 4px 0 0; accent-color: #7fe3ff; }
+  .row .was { font-size: 12px; padding: 0 6px; }
+  .row.changed label, .row.changed output { font-weight: 700; }
+  #panel button { font: inherit; color: inherit; background: #2a3247; border: 1px solid #5c678a; border-radius: 6px;
+                  padding: 6px 10px; cursor: pointer; }
+  #panel button:hover:enabled { background: #39435f; }
+  #menu { position: absolute; left: 16px; bottom: 16px; padding: 8px 14px; border: 1px solid #5c678a; border-radius: 6px;
+          background: #2a3247; color: #eef2ff; font: 16px "Segoe UI", system-ui, sans-serif; text-decoration: none; }
+  #menu:hover { background: #39435f; }
+  #menu[hidden] { display: none; }
+  #panel button:disabled { opacity: 0.45; cursor: default; }
+  #panel :focus-visible { outline: 2px solid #ffd9a0; outline-offset: 2px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .check { display: flex; gap: 8px; align-items: center; }
+  #copyText { box-sizing: border-box; width: 100%; height: 110px; font: 12px Consolas, monospace; }
+  @media (max-width: 760px) {
+    body { flex-direction: column; }
+    #panel { width: 100%; height: 55%; border-left: 0; border-top: 1px solid #39415a; }
+  }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" aria-label="Blob Arena game"></canvas><a id="menu" href="../index.html">All demos (H)</a></div>
+<aside id="panel" aria-label="Practice settings" hidden>
+  <h1>Practice</h1>
+  <label class="check"><input type="checkbox" id="dummiesMove"> Triangles move</label>
+  <div class="buttons">
+    <button id="copy">Copy changes</button>
+    <button id="resetAll">Reset all</button>
+    <button id="leave">Leave (T)</button>
+  </div>
+  <textarea id="copyText" readonly hidden aria-label="Changed settings to copy"></textarea>
+  <div id="sliders"></div>
+</aside>
+<script>
+'use strict';
+
+// ---------------------------------------------------------------------------
+// Tuning: change these numbers and refresh to change how the game feels.
+// Distances are in pixels of a 1280x720 arena, times are in seconds.
+// ---------------------------------------------------------------------------
+const TUNE = {
+  gravity: 2200,
+  moveSpeed: 330,
+  groundAccel: 3000,       // how quickly the blob starts and stops on the ground
+  airAccel: 1700,          // same, in the air
+  jumpMinHeight: 70,       // height of a light tap
+  jumpMaxHeight: 200,      // height of a full press
+  jumpTapTime: 0.08,       // presses up to this long count as a light tap
+  jumpHoldTime: 0.22,      // presses this long or longer give the full jump
+  jumpBuffer: 0.1,         // a press this soon before landing still jumps
+  airJumps: 1,             // extra jumps before landing (0 turns the double jump off)
+  airJumpScale: 0.75,      // air jump height as a share of a ground jump
+  airJumpSnap: 1,          // how fully an air jump turns to the held direction (0 = not at all)
+  wallJumpScale: 0.75,     // wall jump height as a share of a ground jump (0 turns it off)
+  wallJumpPush: 450,       // sideways speed away from the wall
+  wallStickTime: 0.25,     // how long the blob sticks to a side wall it hits in the air
+  wallSlideTime: 0.8,      // then it slides, faster and faster, reaching freefall after this long
+  grappleRange: 480,
+  grappleAimHelp: 45,      // how close the aim must pass to an enemy to lock on
+  grappleHookSpeed: 6000,
+  grappleHover: 0.2,       // from letting go until the flight starts (never before the tongue lands)
+  pullAccel: 6000,         // how hard the tongue pulls, in px/s per second
+  pullMinStart: 720,       // least speed toward the enemy when the pull begins
+  pullMaxSpeed: 1800,      // chained grapples build speed up to this
+  aimTimeScale: 0.12,      // game speed while holding the mouse to aim (1 = normal)
+  aimEase: 20,             // how quickly time slows down and speeds back up
+  flingMinHop: 250,        // least upward speed after eating, so flat grapples still leave the ground
+  flingFade: 4,            // how quickly a fling loses speed in the air (0 = not at all)
+  restFlatten: 0.3,        // how much the blob flattens against a surface it rests on
+  hitFlatten: 1,           // how hard it splats when it hits one
+  fallFlatten: 1,          // extra pancake after a long fall (not one down a wall)
+  lean: 1,                 // how far it leans into its movement, and stretches when it flies
+  solidness: 0.8,          // how hard it is to see through the blob (1 = solid)
+  wobble: 1,               // how much its surface ripples after being disturbed
+  dizzyTime: 1.5,          // how long its eyes spin after falling off a wall slide onto the floor
+  biteTime: 0.13,          // how long before and after a bite the jaws are open (0 = no jaws)
+  snoozeAfter: 5,          // seconds without any input until it falls asleep
+  wakeHop: 30,             // height of the startled hop when it wakes up
+  volume: 0.6,             // how loud the sound effects are (0 = silent)
+  health: 3,
+  hurtSafeTime: 1.2,
+  enemySpeed: 85,
+  enemyChaseSpeed: 170,
+  enemySight: 280,
+  spawnWarning: 1.0,
+  spawnGapStart: 2.4,
+  spawnGapEnd: 1.0,
+  spawnRampTime: 90,       // seconds until spawns reach their fastest
+  maxEnemies: 7,
+};
+
+const W = 1280, H = 720, STEP = 1 / 120;
+const BLOB_R = 24, ENEMY_R = 17;
+const EYE_W = 3.7, EYE_H = 5.4;   // half the width and height of an eye
+
+// The first entry is the floor. The rest can be jumped up through.
+const PLATFORMS = [
+  { x: 0,    y: 640, w: 1280, h: 80, floor: true },
+  { x: 140,  y: 490, w: 260,  h: 16 },
+  { x: 880,  y: 490, w: 260,  h: 16 },
+  { x: 490,  y: 350, w: 300,  h: 16 },
+  { x: 90,   y: 210, w: 190,  h: 16 },
+  { x: 1000, y: 210, w: 190,  h: 16 },
+];
+
+const COLORS = {
+  sky: '#141823', platform: '#39415a', platformTop: '#8d99bd',
+  blobEdge: '#e4f9ff', ink: '#0d1220', enemyEdge: '#f4ecff',
+  tongue: '#ffd9a0', text: '#eef2ff', dim: '#a7b0cc',
+};
+
+// Triangle colors, which the blob takes on by eating them: light, main and deep shades as
+// red, green, blue. Picked to stay
+// distinct for red/green colorblind eyes. They mean nothing in play.
+const SLIMES = [
+  [150, 242, 255, 118, 230, 255, 40, 146, 232],   // aqua, which the blob starts as
+  [255, 250, 196, 255, 236, 120, 240, 164, 40],   // lemon
+  [255, 176, 100, 246, 122, 40, 224, 72, 30],     // tangerine
+  [255, 180, 212, 255, 112, 170, 206, 40, 120],   // pink
+  [222, 200, 255, 190, 150, 255, 120, 72, 228],   // violet
+  [122, 156, 255, 66, 104, 245, 28, 48, 190],     // blue
+];
+const LIGHT = 0, MAIN = 3, DEEP = 6;
+const shade = (slime, from, alpha = 1, white = 0) =>
+  `rgba(${[0, 1, 2].map(i => Math.round(lerp(slime[from + i], 255, white))).join()}, ${alpha})`;
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const mouse = { x: W / 2, y: H / 3 };
+const keys = new Set();
+const input = { jumpHeld: false, jumpPressed: false, aiming: false, fire: false, drop: false };
+
+// Practice mode: nothing hurts, and these triangles come back after being eaten.
+let practice = false, dummiesMove = false;
+const DUMMIES = [[0, 200], [0, 1080], [1, 270], [2, 1010], [3, 640], [4, 185], [5, 1095]]
+  .map(([i, x]) => ({ x, y: PLATFORMS[i].y - ENEMY_R, plat: PLATFORMS[i] }));
+
+let mode = 'title';        // title | play | paused | over
+let best = 0;
+try { best = Number(localStorage.getItem('blobArenaBest')) || 0; } catch {}
+
+let player, enemies, warnings, bits, grapple, eaten, time, timeScale, spawnTimer;
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+function reset() {
+  player = {
+    x: W / 2, y: 640 - BLOB_R, vx: 0, vy: 0,
+    ground: PLATFORMS[0], coyote: 0, dropFrom: null,
+    jump: null, buffer: 0, airJumps: TUNE.airJumps,
+    wall: 0, wallTime: 0,    // last side wall touched (-1 left, 1 right), and how long that still counts
+    cling: 0, stuck: 0,      // side wall it is holding on to (0 = none), and for how long
+    safe: 0, health: TUNE.health,
+    flung: false,            // carrying speed from a grapple, until landing
+    // Flattening against each side: amount, its speed, and how firmly it is held there.
+    sides: Object.fromEntries(Object.keys(SIDES).map(k => [k, { flat: 0, v: 0, hold: 0, touching: false, was: false }])),
+    lean: 0, leanV: 0, lastVx: 0,      // sideways tilt: the top leads the base
+    trail: { x: 0, y: 0 },             // in the air: stretch along the direction of travel
+    ripple: 0,
+    coil: 0, coilX: 1, coilY: 0,       // squeezed like a spring, facing the grapple target
+    lookX: 0, lookY: 0,                // where the eyes sit on the body, -1 to 1 each way
+    roll: 0,                           // how far the face has turned, in radians
+    tumbling: false, dizzy: 0,         // falling off a wall slide, and seconds of dizziness left
+    idle: 0, asleep: false, startled: false,
+    blinkIn: 3,                        // seconds until the next blink is over
+    maw: 0, mawX: 1, mawY: 0,          // how far the mouth is open, and which way it faces
+    bite: 0,                           // seconds the mouth stays open after eating
+    dent: 0, dentV: 0,                 // springy: how far the middle has caved in after a heavy landing
+    lump: 0,                           // lopsided while rolling down a wall, so the turning shows
+    spin: 1,                           // which way it last rolled: 1 clockwise, -1 counterclockwise
+    swirl: 0,                          // how much the bubbles are whirling around, 0 to 1
+    slime: SLIMES[0], oldSlime: SLIMES[0],   // its color, and the one that is washing over
+    wash: 1,                           // how far the new color has spread from the mouth, 0 to 1
+    squash: 0, squashV: 0,   // springy: positive is flat and wide, negative is tall
+  };
+  enemies = []; bits = [];
+  warnings = [];
+  if (practice) for (const home of DUMMIES) warn({ ...home, home, t: TUNE.spawnWarning });
+  grapple = null;
+  eaten = 0; time = 0; timeScale = 1; spawnTimer = 0.4;
+  clearInput();
+}
+
+// A triangle is about to appear, in whichever color is rarest right now. Never the
+// blob's own, so eating nearly always changes it.
+function warn(spot) {
+  const others = SLIMES.filter(c => c !== player.slime);
+  const count = c => [...enemies, ...warnings].filter(e => e.slime === c).length;
+  const fewest = Math.min(...others.map(count)), rare = others.filter(c => count(c) === fewest);
+  warnings.push({ ...spot, slime: rare[Math.floor(Math.random() * rare.length)] });
+}
+
+function clearInput() {
+  keys.clear();
+  input.jumpHeld = input.jumpPressed = input.aiming = input.fire = input.drop = false;
+}
+
+// --- Blob shape: looks only, the blob always collides as a circle -----------
+
+const SIDES = { down: [0, 1], up: [0, -1], left: [-1, 0], right: [1, 0] };
+
+// Called on every step the blob is against a surface. Only the first one is a splat.
+function touch(p, side, speed) {
+  const s = p.sides[side];
+  if (!s.was && !s.touching) {
+    s.v += clamp(speed / 70, 0, 18) * TUNE.hitFlatten;
+    p.ripple += speed / 6000;
+    if (speed > 60) sound('splat', clamp(speed / 1400, 0, 1));
+  }
+  s.touching = true;
+}
+
+function updateShape(p, dt) {
+  // The top leans the way the blob is moving, and springs further when it speeds up or
+  // turns. Hitting a wall is the exception: the top carries on into the wall.
+  const change = clamp(p.vx - p.lastVx, -500, 500), grounded = p.sides.down.touching;
+  p.lastVx = p.vx;
+  p.leanV += change * (p.sides.left.touching || p.sides.right.touching ? -0.024 : 0.014);
+  const forward = clamp(p.vx / 330 * 0.25, -0.35, 0.35);
+  p.leanV += ((forward - p.lean) * 260 - p.leanV * 13) * dt;
+  p.lean = clamp(p.lean + p.leanV * dt, -0.6, 0.6);
+
+  const fast = Math.hypot(p.vx, p.vy) || 1, pull = grounded ? 0 : clamp(fast / 3500, 0, 0.35);
+  const ease = 1 - Math.exp(-14 * dt);
+  p.trail.x += (p.vx / fast * pull - p.trail.x) * ease;
+  p.trail.y += (p.vy / fast * pull - p.trail.y) * ease;
+
+  p.dentV += (-p.dent * 300 - p.dentV * 16) * dt;
+  p.dent = clamp(p.dent + p.dentV * dt, -0.3, 1);
+
+  p.ripple = clamp(p.ripple + Math.abs(change) / 9000, 0, 0.14) * Math.exp(-5 * dt);
+
+  // Hovering winds the blob up, tightest right before the flight, then it lets go.
+  let wind = 0;
+  if (isHovering()) {
+    const e = grapple.target, d = dist(e, p) || 1;
+    p.coilX = (e.x - p.x) / d; p.coilY = (e.y - p.y) / d;
+    wind = clamp(grapple.t / (TUNE.grappleHover || 0.01), 0, 1);
+    p.ripple = Math.max(p.ripple, 0.05 * p.coil);
+  }
+  p.coil += (wind - p.coil) * (1 - Math.exp(-30 * dt));
+
+  for (const s of Object.values(p.sides)) {
+    const rest = s.touching ? TUNE.restFlatten : 0;
+    s.v += ((rest - s.flat) * 420 - s.v * 17) * dt;
+    s.flat = clamp(s.flat + s.v * dt, -0.1, 0.6);
+    s.hold = s.touching ? 1 : Math.max(0, s.hold - dt * 10);
+    s.was = s.touching; s.touching = false;
+  }
+}
+
+// The eyes slide to the side the blob is moving toward. Standing still or aiming, they
+// follow the mouse. Sliding down a wall, they turn with it as if the blob were rolling.
+function updateFace(p, dt) {
+  const rolling = p.cling !== 0 && !p.ground && p.vy >= 0;
+  let x = 0, y = 0;
+  p.dizzy = Math.max(0, p.dizzy - dt);
+  if (p.asleep) y = 0.35;
+  else if (p.dizzy > 0) { x = 0.3 * Math.cos(time * 7); y = 0.25 * Math.sin(time * 7) * p.spin; }
+  else if (isHovering()) { x = p.coilX; y = p.coilY; }
+  else if (input.aiming || (p.ground && Math.abs(p.vx) < 30)) {
+    const d = dist(mouse, p) || 1;
+    x = (mouse.x - p.x) / d * 0.55; y = (mouse.y - p.y) / d * 0.5;
+  } else if (!rolling) {
+    const fast = Math.max(Math.hypot(p.vx, p.vy), 300);
+    x = p.vx / fast; y = p.vy / fast;
+  }
+  const ease = 1 - Math.exp(-16 * dt);
+  p.lookX += (x - p.lookX) * ease; p.lookY += (y - p.lookY) * ease;
+
+  p.blinkIn -= dt;
+  if (p.blinkIn <= 0) p.blinkIn = 2.5 + Math.random() * 3;
+
+  const settle = 1 - Math.exp(-10 * dt);
+  p.swirl += ((p.dizzy > 0 ? 1 : 0) - p.swirl) * settle;
+  p.lump += ((rolling ? clamp(p.vy / 250, 0, 1) : 0) - p.lump) * settle;
+  p.wash = Math.min(p.wash + dt / 0.35, 1);
+
+  // Capped, because a faster spin only looks like flicker.
+  const turn = 2 * Math.PI;
+  if (rolling) { p.spin = -p.cling; p.roll += p.spin * Math.min(p.vy / BLOB_R, 22) * dt; }
+  else {
+    // Upright again: the short way round, or onward in the same direction if dizzy.
+    if (p.dizzy > 0) p.roll = (p.roll % turn - p.spin * turn) % turn;
+    else p.roll -= Math.round(p.roll / turn) * turn;
+    p.roll *= Math.exp(-14 * dt);
+  }
+}
+
+// The mouth gapes just before the blob reaches its target, then snaps shut on it.
+function updateMaw(p, dt) {
+  p.bite = Math.max(0, p.bite - dt);
+  let gape = p.bite > 0;
+  if (grapple && grapple.phase === 'pull') {
+    const { to } = grapple, d = dist(to, p) || 1;
+    p.mawX = (to.x - p.x) / d; p.mawY = (to.y - p.y) / d;
+    gape = d < Math.hypot(p.vx, p.vy) * TUNE.biteTime;
+  }
+  p.maw = clamp(p.maw + (gape ? dt / 0.07 : -dt / 0.1), 0, 1);
+}
+
+// Wound up for a grapple: short and fat along the line to the target, and drawn back.
+function windUp(p, x, y) {
+  const toward = x * p.coilX + y * p.coilY, short = -0.35 * p.coil * toward - 7 * p.coil;
+  const beside = (x * -p.coilY + y * p.coilX) * 0.25 * p.coil;
+  return [x + p.coilX * short - p.coilY * beside, y + p.coilY * short + p.coilX * beside];
+}
+
+// Sinks the middle of the top, and pushes that slime up into a hump on either side.
+function caveIn(points, dent) {
+  const xs = points.map(q => q[0]), ys = points.map(q => q[1]);
+  const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+  for (const q of points) {
+    const across = (q[0] - left) / (right - left) * 2 - 1, high = (bottom - q[1]) / (bottom - top);
+    const middle = Math.exp(-((across / 0.35) ** 2)), side = Math.exp(-(((Math.abs(across) - 0.55) / 0.3) ** 2));
+    q[1] += dent * (0.6 * (bottom - top) * high * middle - 7 * Math.min(high * 2, 1) * side);
+  }
+}
+
+// Outline of the blob around its center, plus how far to shift it so that the
+// flattened sides sit exactly on their surfaces.
+function blobShape(p) {
+  const wide = 1 + p.squash * 0.75, tall = 1 - p.squash;
+  const shift = { x: 0, y: 0 }, points = [];
+  const planes = Object.entries(p.sides).map(([k, s]) => {
+    const [nx, ny] = SIDES[k], extent = BLOB_R * (nx ? wide : tall), flat = Math.max(s.flat, 0);
+    const at = extent * (1 - flat);
+    shift.x += nx * (BLOB_R - at) * s.hold; shift.y += ny * (BLOB_R - at) * s.hold;
+    // Once the blob has left a surface, that side eases back to round and stays round.
+    const grip = s.was ? 1 : s.hold * clamp(flat / 0.08, 0, 1);
+    return { nx, ny, extent, at, flat, grip };
+  }).filter(plane => plane.grip > 0);
+  const stretch = Math.hypot(p.trail.x, p.trail.y) * TUNE.lean;
+  const tx = p.trail.x * TUNE.lean / (stretch || 1), ty = p.trail.y * TUNE.lean / (stretch || 1);
+  // On the ground the base stays put and the top tilts; in the air it tilts around the middle.
+  const lean = clamp(p.lean * TUNE.lean, -0.75, 0.75);
+  const tilt = y => lean * (BLOB_R * p.sides.down.hold - y);
+  const ripple = p.ripple * TUNE.wobble;
+  for (let i = 0; i < 72; i++) {
+    const a = i / 72 * Math.PI * 2;
+    const r = BLOB_R * (1 + 0.03 * TUNE.wobble * Math.sin(a * 3 + time * 5)
+      + p.lump * (0.13 * Math.cos(2 * (a - p.roll)) + 0.06 * Math.cos(3 * (a - p.roll) + 1))
+      + ripple * (0.6 * Math.sin(a * 2 + time * 21) + 0.4 * Math.sin(a * 5 - time * 27)));
+    let x = Math.cos(a) * r * wide, y = Math.sin(a) * r * tall;
+    // Stretch along the direction of travel, mostly behind, like a droplet with a tail.
+    const along = x * tx + y * ty, longer = along * stretch * (along < 0 ? 2 : 0.5);
+    const across = (x * -ty + y * tx) * stretch * -0.6;
+    x += tx * longer - ty * across; y += ty * longer + tx * across;
+    x += tilt(y);
+    [x, y] = windUp(p, x, y);
+    // Bulge out along each surface, most of all right next to it...
+    let bulgeX = 1, bulgeY = 1;
+    for (const { nx, ny, extent, flat, grip } of planes) {
+      const bulge = 1.1 * flat * grip * clamp(((x * nx + y * ny) / extent + 1) / 2, 0, 1);
+      if (nx) bulgeY += bulge; else bulgeX += bulge;
+    }
+    x *= bulgeX; y *= bulgeY;
+    // ...then press in whatever sticks out past one, with rounded corners. This comes
+    // last so that a bulge from one side can't push through another.
+    for (const { nx, ny, at, flat, grip } of planes) {
+      const out = x * nx + y * ny, soft = Math.max(flat, 0.02) * 8, inside = (at - out) / soft;
+      const pressed = inside > 30 ? out : at - soft * Math.log(1 + Math.exp(inside));
+      x += nx * (pressed - out) * grip; y += ny * (pressed - out) * grip;
+    }
+    points.push([x, y]);
+  }
+  if (Math.abs(p.dent) > 0.01) caveIn(points, p.dent);
+  return { points, shift, wide, tall, tilt };
+}
+
+// --- Sound: every effect is made here from tones and noise, with no files ---
+
+let audio = null;          // made on the first key or click, because browsers require one
+let muted = false;
+try { muted = localStorage.getItem('blobArenaMuted') === 'yes'; } catch {}
+
+function makeAudio(ac) {
+  const out = ac.createGain(), limit = ac.createDynamicsCompressor(), muffle = ac.createBiquadFilter();
+  muffle.type = 'lowpass'; muffle.frequency.value = 18000;
+  limit.threshold.value = -10; limit.knee.value = 6; limit.ratio.value = 12; limit.attack.value = 0.001;
+  muffle.connect(limit); limit.connect(out); out.connect(ac.destination);
+  const noise = ac.createBuffer(1, ac.sampleRate, ac.sampleRate), data = noise.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const a = { ac, out, muffle, noise, voices: {}, lastPlayed: {}, paused: false };
+
+  // Sounds that run all the time, silent until updateSound turns them up.
+  const voice = (name, source, pitch, last) => {
+    const gain = ac.createGain();
+    gain.gain.value = 0; last.connect(gain); gain.connect(muffle); source.start();
+    a.voices[name] = { gain: gain.gain, pitch };
+  };
+  for (const [name, q] of [['wind', 0.8], ['slide', 2.5]]) {
+    const source = ac.createBufferSource(), band = ac.createBiquadFilter();
+    source.buffer = noise; source.loop = true;
+    band.type = 'bandpass'; band.Q.value = q; source.connect(band);
+    voice(name, source, band.frequency, band);
+  }
+  for (const [name, type] of [['daze', 'sine'], ['slow', 'triangle']]) {
+    const source = ac.createOscillator();
+    source.type = type;
+    voice(name, source, source.frequency, source);
+  }
+  return a;
+}
+
+const loudness = () => 1.3 * TUNE.volume ** 2;
+
+function wakeAudio() {
+  try {
+    if (!audio) audio = makeAudio(new AudioContext());
+    else if (audio.ac.state === 'suspended' && !audio.paused) audio.ac.resume();
+  } catch {}   // no sound on this device, so the game plays silently
+}
+
+function fadeInOut(a, vol, t, time) {
+  const gain = a.ac.createGain();
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.008, time / 4));
+  gain.gain.exponentialRampToValueAtTime(vol * 0.06, t + time);
+  gain.gain.linearRampToValueAtTime(0, t + time + 0.015);   // no click at the end
+  gain.connect(a.muffle);
+  return gain;
+}
+
+// A note that slides from one pitch to another while it fades.
+function tone(a, type, from, to, time, vol, delay = 0) {
+  const t = a.ac.currentTime + delay, osc = a.ac.createOscillator();
+  osc.type = type;
+  osc.frequency.setValueAtTime(from, t); osc.frequency.exponentialRampToValueAtTime(to, t + time);
+  osc.connect(fadeInOut(a, vol, t, time)); osc.start(t); osc.stop(t + time + 0.02);
+}
+
+// A burst of noise around a sliding pitch. Higher focus sounds more like a note.
+function hiss(a, from, to, focus, time, vol, delay = 0) {
+  const t = a.ac.currentTime + delay, source = a.ac.createBufferSource(), band = a.ac.createBiquadFilter();
+  source.buffer = a.noise; source.loop = true;
+  band.type = 'bandpass'; band.Q.value = focus;
+  band.frequency.setValueAtTime(from, t); band.frequency.exponentialRampToValueAtTime(to, t + time);
+  source.connect(band); band.connect(fadeInOut(a, vol, t, time));
+  source.start(t, Math.random()); source.stop(t + time + 0.02);
+}
+
+const SOUNDS = {
+  jump(a, pitch) {
+    tone(a, 'sine', 190 * pitch, 460 * pitch, 0.14, 0.24);
+    tone(a, 'sine', 380 * pitch, 900 * pitch, 0.07, 0.06);
+  },
+  // Hitting a surface: a soft pat when gentle, a big wet slap when hard.
+  splat(a, hard) {
+    tone(a, 'triangle', lerp(210, 170, hard), lerp(120, 60, hard), lerp(0.08, 0.24, hard), lerp(0.05, 0.6, hard ** 1.5));
+    hiss(a, lerp(700, 1500, hard), 260, 1.2, lerp(0.06, 0.26, hard), lerp(0.06, 0.8, hard ** 1.5));
+    if (hard > 0.7) tone(a, 'sine', 130, 330, 0.2, 0.25, 0.16);   // and he springs back
+  },
+  tongue(a) { hiss(a, 900, 3800, 2.5, 0.1, 0.6); tone(a, 'sine', 420, 1100, 0.08, 0.15); },
+  latch(a) {
+    tone(a, 'sine', 950, 420, 0.06, 0.4);
+    tone(a, 'triangle', 130, 300, clamp(TUNE.grappleHover, 0.05, 0.4), 0.22, 0.03);   // winding up
+  },
+  // Crunch, crunch, gulp, then a note that belongs to the color.
+  eat(a, color) {
+    hiss(a, 2400, 700, 1.5, 0.05, 0.9); hiss(a, 1700, 450, 1.5, 0.07, 0.9, 0.07);
+    tone(a, 'triangle', 200, 90, 0.09, 0.4);
+    tone(a, 'sine', 300, 120, 0.09, 0.4, 0.14); tone(a, 'sine', 130, 380, 0.09, 0.35, 0.22);
+    const note = 523 * 2 ** ([0, 2, 4, 7, 9, 12][color] / 12);
+    tone(a, 'sine', note, note, 0.4, 0.22, 0.16); tone(a, 'sine', note * 2, note * 2, 0.25, 0.08, 0.16);
+  },
+  drop(a) { tone(a, 'sine', 430, 190, 0.12, 0.3); },
+  hurt(a) { tone(a, 'square', 330, 95, 0.24, 0.16); hiss(a, 1300, 300, 1, 0.18, 0.5); },
+  over(a) { [392, 330, 262, 196].forEach((f, i) => tone(a, 'triangle', f, f * 0.94, i < 3 ? 0.2 : 0.6, 0.35, 0.2 + i * 0.19)); },
+  snore(a) { hiss(a, 260, 420, 5, 0.9, 0.3); tone(a, 'sine', 520, 300, 0.5, 0.04, 1.2); },
+  wake(a) { tone(a, 'sine', 480, 1150, 0.09, 0.3); tone(a, 'sine', 700, 1500, 0.1, 0.25, 0.09); },
+};
+
+function sound(name, ...args) {
+  if (!audio || muted || audio.ac.state !== 'running') return;
+  const now = audio.ac.currentTime;
+  if (now - (audio.lastPlayed[name] ?? -1) < 0.05) return;   // never the same one twice at once
+  audio.lastPlayed[name] = now;
+  SOUNDS[name](audio, ...args);
+}
+
+// Follows the game every frame: volume, pausing and the sounds that run all the time.
+function updateSound(a) {
+  const p = player, paused = mode === 'paused', now = a.ac.currentTime;
+  if (paused !== a.paused) { a.paused = paused; if (paused) a.ac.suspend(); else a.ac.resume(); }
+  const on = mode === 'play' && !muted;
+  const slow = on ? clamp((1 - timeScale) / (1 - TUNE.aimTimeScale || 1), 0, 1) : 0;
+  const set = (name, vol, pitch) => {
+    a.voices[name].gain.setTargetAtTime(on ? vol : 0, now, 0.03);
+    a.voices[name].pitch.setTargetAtTime(pitch, now, 0.03);
+  };
+  a.out.gain.setTargetAtTime(muted ? 0 : loudness(), now, 0.02);
+  a.muffle.frequency.setTargetAtTime(18000 * (900 / 18000) ** slow, now, 0.03);   // underwater in slow motion
+
+  const fast = p.ground || p.cling ? 0 : clamp((Math.hypot(p.vx, p.vy) - 700) / 1100, 0, 1);
+  set('wind', 0.3 * fast, 500 + 1100 * fast);
+  const slide = p.cling && !p.ground && p.vy > 15 ? clamp(p.vy / 700, 0, 1) : 0;
+  set('slide', slide * (0.45 + 0.25 * Math.sin(p.roll * 2)), 300 + 600 * slide);   // squelches as he rolls
+  set('daze', 0.09 * clamp(p.dizzy / 0.3, 0, 1), 560 + 130 * Math.sin(time * 12));
+  set('slow', 0.1 * slow, lerp(210, 105, slow));
+}
+
+function setMuted(on) {
+  muted = on;
+  try { localStorage.setItem('blobArenaMuted', on ? 'yes' : 'no'); } catch {}
+}
+
+// --- Player ----------------------------------------------------------------
+
+const isOver = (p, plat) => p.x > plat.x - 8 && p.x < plat.x + plat.w + 8;
+const jumpSpeed = scale => Math.sqrt(2 * TUNE.gravity * TUNE.jumpMaxHeight * scale);
+
+function startJump(p, scale) {
+  p.vy = -jumpSpeed(scale);
+  p.jump = { held: 0, fromY: p.y, gravity: TUNE.gravity, released: false, scale };
+  p.ground = null; p.coyote = 0; p.buffer = 0; p.tumbling = false;
+  p.squashV = -7;
+}
+
+// True if the blob will touch down within this many seconds.
+function aboutToLand(p, seconds) {
+  const feet = p.y + BLOB_R, reach = p.vy * seconds + TUNE.gravity * seconds * seconds / 2;
+  return p.vy > 0 && PLATFORMS.some(plat => plat !== p.dropFrom && isOver(p, plat)
+    && feet <= plat.y + 0.5 && plat.y - feet <= reach);
+}
+
+// True if the blob will reach a side wall within this many seconds, without steering away.
+function aboutToHitWall(p, dir, seconds) {
+  const x = p.x + p.vx * seconds;
+  return Math.sign(p.vx) !== -dir && (x <= BLOB_R || x >= W - BLOB_R);
+}
+
+// Rising along the wall doesn't use up any sticking time, so it starts at the top.
+function hitWall(p, side) {
+  if (p.cling !== side) { p.cling = side; p.stuck = 0; p.tumbling = false; }
+}
+
+// Up and away from the wall. Like a fling, the push carries on unless steered against.
+function wallJump(p) {
+  if (p.vy > -jumpSpeed(TUNE.wallJumpScale)) startJump(p, TUNE.wallJumpScale);
+  p.buffer = 0; p.wallTime = 0; p.cling = 0;
+  p.vx = -p.wall * TUNE.wallJumpPush;
+  p.flung = true;
+  sound('jump', 1.25);
+  p.airJumps = TUNE.airJumps;   // a wall jump gives the double jump back
+  burst(p.x + p.wall * BLOB_R, p.y, COLORS.blobEdge, 7);
+}
+
+// The blob leaves the ground at full-jump speed. Letting go early makes it slow down
+// harder on the way up, just enough to peak at the height that press length earned.
+function endJumpEarly(p) {
+  const tap = TUNE.jumpTapTime, full = Math.max(TUNE.jumpHoldTime, tap + 0.01);
+  const amount = clamp((p.jump.held - tap) / (full - tap), 0, 1);
+  p.jump.released = true;
+  if (amount >= 1) return;
+  const peak = lerp(TUNE.jumpMinHeight, TUNE.jumpMaxHeight, amount) * p.jump.scale;
+  const left = Math.max(peak - (p.jump.fromY - p.y), 8);
+  p.jump.gravity = Math.max(TUNE.gravity, p.vy * p.vy / (2 * left));
+}
+
+// Any input wakes it with a small hop. Control comes back when it lands.
+function wakeUp(p) {
+  p.asleep = false; p.startled = true;
+  sound('wake');
+  p.vx = 0; p.vy = -Math.sqrt(2 * TUNE.gravity * TUNE.wakeHop);
+  p.ground = null; p.coyote = 0; p.buffer = 0;
+  p.squashV = -9;
+  p.safe = Math.max(p.safe, 0.3);
+  input.jumpPressed = input.drop = false;   // these were spent on waking it
+}
+
+function updateSnooze(p, dt) {
+  const busy = keys.size > 0 || input.jumpHeld || input.jumpPressed || input.aiming || input.fire;
+  if (busy || !p.ground || Math.abs(p.vx) > 5 || p.dizzy > 0) {
+    if (p.asleep) wakeUp(p);
+    p.idle = 0;
+  } else {
+    const breaths = () => Math.floor((p.idle - TUNE.snoozeAfter) / Math.PI), before = breaths();
+    p.idle += dt;
+    p.asleep = p.idle >= TUNE.snoozeAfter;
+    if (p.asleep && breaths() > before) sound('snore');
+  }
+}
+
+function updatePlayer(dt) {
+  const p = player;
+  p.safe = Math.max(0, p.safe - dt);
+  updateSnooze(p, dt);
+
+  // Squash spring runs in every state so the wobble never freezes.
+  const breath = p.asleep ? 0.08 + 0.06 * Math.sin(p.idle * 2) : 0;
+  p.squashV += ((breath - p.squash) * 420 - p.squashV * 19) * dt;
+  p.squash = clamp(p.squash + p.squashV * dt, -0.45, 0.55);
+
+  // Presses are timed in real seconds, so they feel the same in slow motion.
+  const realDt = dt / timeScale;
+  p.buffer = input.jumpPressed ? TUNE.jumpBuffer : Math.max(0, p.buffer - realDt);
+  if (input.jumpPressed && grapple && !aboutToEat(p)) cancelGrapple();
+  input.jumpPressed = false;
+
+  const side = p.x < BLOB_R + 2 ? -1 : p.x > W - BLOB_R - 2 ? 1 : 0;
+  if (side) { p.wall = side; p.wallTime = 0.1; } else p.wallTime = Math.max(0, p.wallTime - dt);
+  if (p.ground || side !== p.cling || TUNE.wallJumpScale === 0) p.cling = 0;
+
+  if (p.startled) {
+    p.vy += TUNE.gravity * dt;
+    movePlayer(p, dt);
+    if (p.ground) p.startled = false;
+    return;
+  }
+  if (isHovering()) {
+    // Glide to a stop in midair, with no gravity or steering.
+    const keep = Math.exp(-14 * dt);
+    p.vx *= keep; p.vy *= keep;
+    // Stay clear of any platform just below, so there is room to wind up.
+    const close = PLATFORMS.some(plat => plat !== p.dropFrom && isOver(p, plat)
+      && plat.y - p.y >= BLOB_R - 0.5 && plat.y - p.y < BLOB_R + 10);
+    if (close) p.vy = Math.min(p.vy, -140);
+    p.ground = null; p.coyote = 0;
+    movePlayer(p, dt);
+    return;
+  }
+  if (grapple) { pullPlayer(dt); return; }
+
+  const left = keys.has('KeyA') || keys.has('ArrowLeft');
+  const right = keys.has('KeyD') || keys.has('ArrowRight');
+  const dir = (right ? 1 : 0) - (left ? 1 : 0);
+  const speed = TUNE.moveSpeed;
+  const accel = (p.ground ? TUNE.groundAccel : TUNE.airAccel) * dt;
+  if (p.ground) p.flung = false;
+  if (p.flung) {
+    // Air drag on the way up, and on any sideways speed above running speed.
+    const keep = Math.exp(-TUNE.flingFade * dt), extra = Math.abs(p.vx) - speed;
+    if (extra > 0) p.vx = Math.sign(p.vx) * (speed + extra * keep);
+    if (p.vy < 0 && !p.jump) p.vy *= keep;
+  }
+  // Otherwise a fling keeps its speed unless the player steers against it.
+  const coasting = p.flung && (dir === 0 || dir * p.vx > speed);
+  if (!coasting) p.vx += clamp(dir * speed - p.vx, -accel, accel);
+
+  p.coyote = p.ground ? 0.1 : Math.max(0, p.coyote - dt);
+  if (p.ground) p.airJumps = TUNE.airJumps;
+  if (dir === -p.cling) p.cling = 0;   // steering away lets go of the wall
+  const canWallJump = TUNE.wallJumpScale > 0;
+  if (p.buffer > 0 && p.coyote > 0) {
+    startJump(p, 1); sound('jump', 1);
+  } else if (p.buffer > 0 && !p.cling && aboutToLand(p, TUNE.jumpBuffer * timeScale - 2 * dt)) {
+    // Save it for the ground jump.
+  } else if (p.buffer > 0 && canWallJump && p.wallTime > 0) {
+    wallJump(p);
+  } else if (p.buffer > 0 && p.airJumps > 0
+      && p.vy > -jumpSpeed(TUNE.airJumpScale)   // never slow a faster fling
+      && !(canWallJump && aboutToHitWall(p, dir, p.buffer * timeScale - 2 * dt))) {   // save it for the wall
+    p.airJumps--;
+    startJump(p, TUNE.airJumpScale); sound('jump', 1.5);
+    // Turn toward the held direction, but never slow a fling already going that way.
+    if (dir !== 0 && dir * p.vx < speed && TUNE.airJumpSnap > 0) {
+      p.vx = lerp(p.vx, dir * speed, TUNE.airJumpSnap);
+      if (dir * p.vx > 0) p.flung = false;
+    }
+    burst(p.x, p.y + BLOB_R, COLORS.blobEdge, 7);
+  }
+  if (p.jump && !p.jump.released) {
+    if (input.jumpHeld) p.jump.held += realDt;
+    else endJumpEarly(p);
+  }
+
+  if (input.drop && p.ground && !p.ground.floor) {
+    p.dropFrom = p.ground; p.ground = null; p.coyote = 0; p.vy = 80;
+    sound('drop');
+  }
+  input.drop = false;
+
+  if (p.jump) {
+    p.vy = Math.min(p.vy + p.jump.gravity * dt, 0);
+    if (p.vy === 0) p.jump = null;
+  } else if (p.cling && p.vy >= 0) {
+    // On the wall: any fall stops quickly, then the grip fades until gravity has it all.
+    p.stuck += dt;
+    if (p.stuck < TUNE.wallStickTime) p.vy *= Math.exp(-40 * dt);
+    else {
+      const slip = clamp((p.stuck - TUNE.wallStickTime) / (TUNE.wallSlideTime || 0.01), 0, 1);
+      p.vy = Math.min(p.vy + TUNE.gravity * slip * dt, 1400);
+      if (slip === 1) p.tumbling = true;
+    }
+    touch(p, p.cling < 0 ? 'left' : 'right', 0);
+  } else {
+    p.vy = Math.min(p.vy + TUNE.gravity * dt, 1400);
+  }
+  movePlayer(p, dt);
+}
+
+// Moves the blob at its current speed, stopping at walls and landing on platforms.
+function movePlayer(p, dt) {
+  const oldFeet = p.y + BLOB_R;
+  p.x += p.vx * dt;
+  p.y += p.vy * dt;
+
+  if (p.x < BLOB_R) { touch(p, 'left', -p.vx); hitWall(p, -1); p.x = BLOB_R; p.vx = 0; }
+  if (p.x > W - BLOB_R) { touch(p, 'right', p.vx); hitWall(p, 1); p.x = W - BLOB_R; p.vx = 0; }
+  if (p.y < BLOB_R) { touch(p, 'up', -p.vy); p.y = BLOB_R; p.vy = Math.max(0, p.vy); }
+
+  p.ground = null;
+  if (p.vy >= 0) {
+    for (const plat of PLATFORMS) {
+      if (plat === p.dropFrom) continue;
+      if (isOver(p, plat) && oldFeet <= plat.y + 0.5 && p.y + BLOB_R >= plat.y) {
+        touch(p, 'down', p.vy);
+        // Faster than a full jump comes down: pancake, up to the most at top falling speed.
+        const normal = jumpSpeed(1);
+        const heavy = p.tumbling ? 0 : clamp((p.vy - normal) / (1400 - normal), 0, 1) * TUNE.fallFlatten;
+        p.squashV += 24 * heavy; p.dentV += 30 * heavy;
+        p.y = plat.y - BLOB_R; p.vy = 0; p.ground = plat; p.dropFrom = null;
+        if (p.tumbling) { p.dizzy = TUNE.dizzyTime; p.tumbling = false; }
+        break;
+      }
+    }
+  }
+  if (p.dropFrom && p.y - BLOB_R > p.dropFrom.y) p.dropFrom = null;
+}
+
+function hurtPlayer(from) {
+  const p = player;
+  p.health--;
+  sound('hurt');
+  p.safe = TUNE.hurtSafeTime;
+  p.vx = Math.sign(p.x - from.x || 1) * 420;
+  p.vy = -420;
+  p.ground = null; p.coyote = 0; p.jump = null; p.flung = false; p.tumbling = false;
+  p.asleep = p.startled = false; p.idle = 0;
+  grapple = null;
+  burst(p.x, p.y, shade(p.slime, MAIN), 10);
+  if (p.health <= 0) {
+    mode = 'over';
+    sound('over');
+    if (eaten > best) {
+      best = eaten;
+      try { localStorage.setItem('blobArenaBest', String(best)); } catch {}
+    }
+  }
+}
+
+// --- Grapple ---------------------------------------------------------------
+
+// The enemy that letting go would grab right now: the one closest to the aim line.
+function findTarget() {
+  const dx = mouse.x - player.x, dy = mouse.y - player.y;
+  const len = Math.hypot(dx, dy) || 1;
+  let found = null, bestScore = TUNE.grappleAimHelp;
+  for (const e of enemies) {
+    if (dist(e, player) > TUNE.grappleRange) continue;
+    const ex = e.x - player.x, ey = e.y - player.y;
+    const ahead = (ex * dx + ey * dy) / len;
+    const offLine = ahead > 0 ? Math.abs(ex * dy - ey * dx) / len : Infinity;
+    const score = Math.min(offLine, dist(e, mouse));
+    if (score < bestScore) { bestScore = score; found = e; }
+  }
+  return found;
+}
+
+// Letting go with no target does nothing, so there is no way to miss.
+function fireGrapple() {
+  const target = grapple ? null : findTarget();
+  if (!target) return;
+  const p = player;
+  grapple = { phase: 'out', x: p.x, y: p.y, target, t: 0, vx: p.vx, vy: p.vy };
+  p.jump = null; p.tumbling = false;
+  sound('tongue');
+}
+
+// The tongue is out but the flight hasn't started yet.
+const isHovering = () => grapple !== null && grapple.phase !== 'pull';
+
+function updateGrapple(dt) {
+  // A shot let go while the blob is waking up waits until it has landed.
+  if (input.fire && !player.asleep && !player.startled) { fireGrapple(); input.fire = false; }
+  if (!isHovering()) return;
+  const g = grapple, e = g.target, p = player;
+  g.t += dt / timeScale;   // real seconds, like jump presses
+
+  if (g.phase === 'out') {
+    const d = dist(g, e), move = TUNE.grappleHookSpeed * dt;
+    if (d < ENEMY_R + move) {
+      g.phase = 'hold'; e.caught = true;
+      sound('latch');
+      g.x = e.x; g.y = e.y;
+      // Pull to where the blob would sit in the enemy's place.
+      g.to = { x: clamp(e.x, BLOB_R, W - BLOB_R), y: e.y + ENEMY_R - BLOB_R };
+    } else {
+      g.x += (e.x - g.x) / d * move; g.y += (e.y - g.y) / d * move;
+    }
+  }
+  if (g.phase === 'hold' && g.t >= TUNE.grappleHover) {
+    g.phase = 'pull';
+    // Take off with whatever speed toward the enemy the blob had before the hover.
+    const d = dist(p, g.to) || 0.001, dx = (g.to.x - p.x) / d, dy = (g.to.y - p.y) / d;
+    const speed = Math.max(g.vx * dx + g.vy * dy, 0);
+    p.vx = dx * speed; p.vy = dy * speed;
+    p.ground = null;
+  }
+}
+
+// So close that a jump press is meant for after the bite. It is saved, not a cancel.
+const aboutToEat = p => grapple.phase === 'pull'
+  && dist(p, grapple.to) < Math.hypot(p.vx, p.vy) * TUNE.jumpBuffer / 2;
+
+// Lets go of the enemy. The blob keeps its speed, and the press that did this then
+// counts as a normal jump press.
+function cancelGrapple() {
+  player.flung = grapple.phase === 'pull';
+  player.safe = Math.max(player.safe, 0.3);
+  grapple.target.caught = false;
+  sound('drop');
+  grapple = null;
+}
+
+// A steady force toward the enemy, on top of whatever speed the blob already had.
+// Longer pulls build more speed, and all of it carries into the fling.
+function pullPlayer(dt) {
+  const p = player, g = grapple, e = g.target;
+  const d = dist(p, g.to) || 0.001;
+  const dx = (g.to.x - p.x) / d, dy = (g.to.y - p.y) / d;
+  const before = Math.max(p.vx * dx + p.vy * dy, TUNE.pullMinStart);
+  const speed = Math.min(before + TUNE.pullAccel * dt, TUNE.pullMaxSpeed);
+
+  // Sideways speed bends the path, then fades out before the blob arrives.
+  const side = (p.vx * -dy + p.vy * dx) * Math.exp(-(6 + 3 * speed / d) * dt);
+  p.vx = dx * speed - dy * side;
+  p.vy = dy * speed + dx * side;
+
+  if (d > speed * dt) {
+    p.x = clamp(p.x + p.vx * dt, BLOB_R, W - BLOB_R);
+    p.y = clamp(p.y + p.vy * dt, BLOB_R, PLATFORMS[0].y - BLOB_R);
+    return;
+  }
+  const spare = dt - d / speed;   // time left over on arrival
+
+  // Arrived: eat it.
+  enemies.splice(enemies.indexOf(e), 1);
+  sound('eat', SLIMES.indexOf(e.slime));
+  p.oldSlime = p.slime; p.slime = e.slime; p.wash = 0;
+  if (e.home) warn({ ...e.home, home: e.home, t: 0 });
+  eaten++;
+  // Carry on in the same direction. A downward grapple bounces up off the platform
+  // the enemy stood on, and a flat one gets a small hop.
+  if (dy > 0.1) touch(p, 'down', dy * speed);
+  p.vx = dx * speed;
+  p.vy = -Math.max(Math.abs(dy) * speed, TUNE.flingMinHop);
+  p.x = clamp(g.to.x + p.vx * spare, BLOB_R, W - BLOB_R); p.y = g.to.y + p.vy * spare;
+  p.flung = true;
+  p.airJumps = TUNE.airJumps;   // eating gives the double jump back
+  p.ground = null; p.coyote = 0; p.dropFrom = null;
+  p.safe = Math.max(p.safe, 0.3);
+  p.squashV = 9;
+  p.bite = TUNE.biteTime;
+  grapple = null;
+  burst(e.x, e.y, shade(e.slime, MAIN), 12);
+}
+
+// --- Enemies ---------------------------------------------------------------
+
+function updateEnemies(dt) {
+  const gap = lerp(TUNE.spawnGapStart, TUNE.spawnGapEnd, clamp(time / TUNE.spawnRampTime, 0, 1));
+  spawnTimer -= dt;
+  if (!practice && spawnTimer <= 0 && enemies.length + warnings.length < TUNE.maxEnemies) {
+    spawnTimer = gap;
+    for (let tries = 0; tries < 20; tries++) {
+      const plat = PLATFORMS[Math.floor(Math.random() * PLATFORMS.length)];
+      const spot = { x: plat.x + 30 + Math.random() * (plat.w - 60), y: plat.y - ENEMY_R, plat, t: 0 };
+      if (dist(spot, player) > 220) { warn(spot); break; }
+    }
+  }
+
+  for (const w of warnings) w.t += dt;
+  for (const w of warnings.filter(w => w.t >= TUNE.spawnWarning)) {
+    enemies.push({ x: w.x, y: w.y, plat: w.plat, home: w.home, slime: w.slime, dir: Math.random() < 0.5 ? -1 : 1, alert: 0, caught: false });
+  }
+  warnings = warnings.filter(w => w.t < TUNE.spawnWarning);
+
+  for (const e of enemies) {
+    if (e.caught || (practice && !dummiesMove)) continue;
+    const dx = player.x - e.x;
+    const sees = !practice && Math.abs(player.y - e.y) < 60 && Math.abs(dx) < TUNE.enemySight;
+    e.alert = clamp(e.alert + (sees ? dt : -dt) * 4, 0, 1);
+    if (sees && Math.abs(dx) > 12) e.dir = Math.sign(dx);
+    e.x += e.dir * lerp(TUNE.enemySpeed, TUNE.enemyChaseSpeed, e.alert) * dt;
+    const lo = e.plat.x + ENEMY_R, hi = e.plat.x + e.plat.w - ENEMY_R;
+    if (e.x < lo) { e.x = lo; e.dir = 1; }
+    if (e.x > hi) { e.x = hi; e.dir = -1; }
+  }
+
+  // Nothing can hit the blob during a grapple, since it can't dodge.
+  if (!practice && !grapple && player.safe <= 0) {
+    const hit = enemies.find(e => dist(e, player) < BLOB_R + ENEMY_R - 6);
+    if (hit) hurtPlayer(hit);
+  }
+}
+
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = 80 + Math.random() * 260;
+    bits.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 80, life: 0.5, color });
+  }
+}
+
+// Advances one real-time step, slowed down while the player is aiming.
+function tick(realDt) {
+  const goal = input.aiming && !grapple && !player.startled ? TUNE.aimTimeScale : 1;
+  timeScale += (goal - timeScale) * Math.min(1, TUNE.aimEase * realDt);
+  update(realDt * timeScale);
+}
+
+function update(dt) {
+  time += dt;
+  updateGrapple(dt);
+  updatePlayer(dt);
+  updateShape(player, dt);
+  updateFace(player, dt);
+  updateMaw(player, dt);
+  updateEnemies(dt);
+  for (const b of bits) { b.vy += 900 * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt; }
+  bits = bits.filter(b => b.life > 0);
+}
+
+// --- Drawing ---------------------------------------------------------------
+
+function trianglePath(size, stretch) {
+  ctx.beginPath();
+  ctx.moveTo(size * (1.05 + stretch), 0);
+  ctx.lineTo(-size * 0.85, -size * 0.95);
+  ctx.lineTo(-size * 0.85, size * 0.95);
+  ctx.closePath();
+}
+
+function paintEnemy(slime) {
+  ctx.fillStyle = shade(slime, MAIN); ctx.fill();
+  ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.enemyEdge; ctx.stroke();
+}
+
+function isInside(outline, x, y) {
+  let inside = false;
+  outline.forEach(([x1, y1], i) => {
+    const [x2, y2] = outline[(i || outline.length) - 1];
+    if ((y1 > y) !== (y2 > y) && x < (x2 - x1) * (y - y1) / (y2 - y1) + x1) inside = !inside;
+  });
+  return inside;
+}
+
+// Where to draw the eyes. If either would poke out of the body, both move toward a safe
+// spot together, so they stay the same distance apart.
+function fitEyes(eyes, outline, angle, safe) {
+  const cx = safe[0] - (eyes[0][0] + eyes[1][0]) / 2, cy = safe[1] - (eyes[0][1] + eyes[1][1]) / 2;
+  const far = Math.hypot(cx, cy) || 1, cos = Math.cos(angle), sin = Math.sin(angle);
+  const rim = [0, 1, 2, 3, 4, 5, 6, 7].map(i => {
+    const a = i * Math.PI / 4, x = Math.cos(a) * (EYE_W + 2.5), y = Math.sin(a) * (EYE_H + 2.5);
+    return [x * cos - y * sin, x * sin + y * cos];
+  });
+  let moved = eyes;
+  for (let step = 0; step < far; step += 0.5) {
+    moved = eyes.map(([x, y]) => [x + cx / far * step, y + cy / far * step]);
+    if (moved.every(([x, y]) => rim.every(([rx, ry]) => isInside(outline, x + rx, y + ry)))) break;
+  }
+  return moved;
+}
+
+// x across the body from -1 to 1, size, rising speed, head start
+const BUBBLES = [[-0.45, 2.2, 0.21, 0.1], [0.35, 3, 0.15, 0.55], [0.05, 1.5, 0.27, 0.8], [0.6, 1.7, 0.19, 0.3], [-0.15, 2.5, 0.13, 0.95]];
+
+// See-through slime: clearer at the top and denser below, with liquid sloshing inside,
+// bubbles drifting up and a wet shine that follows the outline. All of it turns with the
+// roll, so "top" and "left" here are the blob's own.
+function paintGel(p, outline, body) {
+  const cos = Math.cos(p.roll), sin = Math.sin(p.roll);
+  const turned = points => points.map(([x, y]) => [x * cos + y * sin, y * cos - x * sin]);
+  outline = turned(outline); body = turned(body);
+  const xs = outline.map(q => q[0]), ys = outline.map(q => q[1]);
+  const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+  const mx = (left + right) / 2, my = (top + bottom) / 2, wide = right - left, high = bottom - top;
+  const [mawX, mawY] = turned([[p.mawX * BLOB_R, p.mawY * BLOB_R]])[0];
+  const path = new Path2D();
+  for (const [x, y] of outline) path.lineTo(x, y);
+  path.closePath();
+
+  const box = { left, right, top, bottom, mx, my, wide, high };
+  ctx.save(); ctx.rotate(p.roll);
+  // After a meal the new color spreads out from the mouth, pushing the old one back.
+  const reach = p.wash * BLOB_R * 3.5;
+  for (const slime of p.wash < 1 ? [p.oldSlime, p.slime] : [p.slime]) {
+    ctx.save();
+    if (p.wash < 1) {
+      ctx.beginPath(); ctx.arc(mawX, mawY, reach, 0, Math.PI * 2);
+      if (slime === p.oldSlime) ctx.rect(-200, -200, 400, 400);
+      ctx.clip('evenodd');
+    }
+    ctx.save(); ctx.clip(path);
+    fillGel(p, slime, box);
+    // A darker skin just inside the edge gives it thickness.
+    ctx.lineWidth = 9; ctx.strokeStyle = shade(slime, DEEP, 0.24); ctx.stroke(path);
+    ctx.restore();
+    ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.strokeStyle = shade(slime, LIGHT, 1, 0.75); ctx.stroke(path);
+    ctx.restore();
+  }
+
+  // The wet shine hugs the blob's upper left.
+  const count = body.length, shift = p.roll / (2 * Math.PI) * count;
+  const shine = (from, to, width) => {
+    ctx.beginPath();
+    for (let i = from; i <= to; i += 0.5) {
+      const at = ((i + shift) % count + count) % count, k = Math.floor(at);
+      const [x1, y1] = body[k], [x2, y2] = body[(k + 1) % count];
+      ctx.lineTo(lerp(lerp(x1, x2, at - k), mx, 0.24), lerp(lerp(y1, y2, at - k), my, 0.24));
+    }
+    ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)'; ctx.stroke();
+  };
+  shine(43, 49, 3.6); shine(39.5, 40, 3);
+  ctx.restore();
+}
+
+// What is inside the outline, in one color.
+function fillGel(p, slime, { left, right, top, bottom, mx, my, wide, high }) {
+  const a = TUNE.solidness;
+  const depth = ctx.createLinearGradient(0, top, 0, bottom);
+  depth.addColorStop(0, shade(slime, LIGHT, a));
+  depth.addColorStop(0.55, shade(slime, MAIN, a));
+  depth.addColorStop(1, shade(slime.map((c, i) => i < MAIN ? lerp(slime[MAIN + i], slime[DEEP + i], 0.5) : c), LIGHT, Math.min(a * 1.2, 1)));
+  ctx.fillStyle = depth; ctx.fillRect(left, top, wide, high);
+
+  // The liquid level tips against the lean and ripples with the body. When dizzy, waves
+  // run across it the way everything else is turning.
+  ctx.beginPath(); ctx.moveTo(left, bottom);
+  for (let i = 0; i <= 16; i++) {
+    const x = lerp(left, right, i / 16);
+    ctx.lineTo(x, top + high * 0.52 + (x - mx) * p.lean * 0.7
+      + Math.sin(i * 0.8 + time * 4) * (1 + p.ripple * 25) * (1 - p.swirl)
+      + Math.sin(i * 0.8 - time * 9 * p.spin) * 2.5 * p.swirl);
+  }
+  ctx.lineTo(right, bottom); ctx.closePath();
+  ctx.fillStyle = shade(slime, DEEP, 0.28 * a); ctx.fill();
+
+  // Light gathers at the bottom, the way it does in a drop of water.
+  const glow = ctx.createRadialGradient(mx + 5, bottom - 4, 1, mx + 5, bottom - 4, wide * 0.42);
+  glow.addColorStop(0, shade(slime, LIGHT, 0.6, 0.65)); glow.addColorStop(1, shade(slime, LIGHT, 0, 0.65));
+  ctx.fillStyle = glow; ctx.fillRect(left, top, wide, high);
+
+  // Bubbles drift up and fade. When dizzy they whirl around the middle instead, with tails.
+  BUBBLES.forEach(([across, size, rise, start], i) => {
+    const t = (time * rise + start) % 1, fade = lerp(Math.sin(t * Math.PI), 1, p.swirl);
+    const orbit = 0.56 + 0.12 * (i % 3), spin = time * 9 * p.spin + i * Math.PI * 0.4;
+    const whirl = angle => [mx + Math.cos(angle) * wide / 2 * orbit, my + Math.sin(angle) * high / 2 * orbit];
+    const [wx, wy] = whirl(spin);
+    const x = lerp(mx + across * wide * 0.36 + Math.sin(t * 11) * 1.5, wx, p.swirl);
+    const y = lerp(bottom - 4 - t * (high - 9), wy, p.swirl);
+    if (p.swirl > 0.02) {
+      ctx.beginPath();
+      for (let k = 0; k <= 8; k++) ctx.lineTo(...whirl(spin - k * 0.09 * p.spin));
+      ctx.lineWidth = size; ctx.lineCap = 'round'; ctx.strokeStyle = shade(slime, LIGHT, 0.4 * p.swirl ** 3, 0.7); ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(x, y, size, 0, 7);
+    ctx.fillStyle = shade(slime, LIGHT, 0.22 * fade, 0.8); ctx.fill();
+    ctx.lineWidth = 0.9; ctx.strokeStyle = shade(slime, LIGHT, 0.8 * fade, 0.85); ctx.stroke();
+  });
+}
+
+function drawBlob() {
+  const p = player;
+  if (p.safe > 0.3 && Math.floor(p.safe * 12) % 2) ctx.globalAlpha = 0.35;
+  const { points: body, shift, wide, tall, tilt } = blobShape(p);
+  // Open jaws are bigger than the blob, so keep them out of the floor and walls.
+  const points = p.maw <= 0 ? body : openJaws(p, body).map(([x, y]) => [
+    clamp(x, -p.x - shift.x, W - p.x - shift.x), Math.min(y, PLATFORMS[0].y - p.y - shift.y)]);
+  ctx.save();
+  ctx.translate(p.x + shift.x, p.y + shift.y);
+  paintGel(p, points, body);
+
+  const cos = Math.cos(p.roll), sin = Math.sin(p.roll);
+  // Facing sideways brings the eyes closer together, as if the head had turned. Not while
+  // wound up for a grapple, which already squeezes them.
+  const dent = Math.max(p.dent, 0);   // a heavy landing throws one eye to each side
+  const spread = 8 * (1 - 0.25 * Math.abs(p.lookX) * (1 - p.coil));
+  const eyeTilt = p.roll + p.lean * 0.6, flip = p.mawX < 0 ? -1 : 1;
+  // Normally the middle of the body. With the jaws open that is the gap between them, so
+  // the eyes go up and back instead, onto the upper jaw.
+  const jaw = clamp(p.maw * 3, 0, 1), middle = [0, 1].map(k => body.reduce((sum, q) => sum + q[k], 0) / body.length);
+  const onJaw = (back, up) => [-p.mawX * back + p.mawY * flip * up, -p.mawY * back - p.mawX * flip * up];
+  const mix = ([x1, y1], [x2, y2]) => [lerp(x1, x2, jaw), lerp(y1, y2, jaw)];
+  const eyes = fitEyes([-1, 1].map(side => {
+    const ex = side * (spread + 9 * dent) + p.lookX * 15 * (1 - dent), ey = p.lookY * 8 - BLOB_R * 0.15;
+    const rx = ex * cos - ey * sin, ry = ex * sin + ey * cos;
+    const [jx, jy] = onJaw(4, 18);
+    return mix(windUp(p, rx * wide + tilt(ry), ry * tall), [jx + side * 6.5, jy]);
+  }), points, eyeTilt, mix(middle, onJaw(13, 7)));
+  if (p.dizzy > 0) {
+    // Spinning spirals with their tails trailing, which shrink back into normal eyes at the end.
+    const apart = Math.hypot(eyes[0][0] - eyes[1][0], eyes[0][1] - eyes[1][1]);
+    const size = lerp(4.5, Math.min(7, apart / 2 - 0.5), clamp(p.dizzy / 0.2, 0, 1));
+    ctx.lineWidth = 1.7; ctx.lineCap = 'round'; ctx.strokeStyle = COLORS.ink;
+    for (const [x, y] of eyes) {
+      ctx.beginPath();
+      for (let i = 0; i <= 40; i++) {
+        const a = (time * 12 - i / 40 * Math.PI * 4.5) * p.spin, d = size * i / 40;
+        ctx.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
+      }
+      ctx.stroke();
+    }
+    ctx.lineCap = 'butt';
+  } else {
+    // Tall ovals that tip with the body, each with a small shine near the top. They droop
+    // shut before a snooze and go wide when the blob is startled.
+    const blink = clamp(Math.abs(p.blinkIn - 0.07) / 0.07, 0, 1);
+    const open = Math.min(blink, clamp((TUNE.snoozeAfter - p.idle) / 0.6, 0, 1)), big = p.startled ? 1.3 : 1;
+    for (const [x, y] of eyes) {
+      ctx.beginPath();
+      if (open < 0.25) {
+        ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.strokeStyle = COLORS.ink;
+        ctx.arc(x, y - 2, 4.2, 0.45, Math.PI - 0.45); ctx.stroke();
+        ctx.lineCap = 'butt';
+        continue;
+      }
+      ctx.fillStyle = COLORS.ink;
+      ctx.ellipse(x, y, EYE_W * big, EYE_H * big * open, eyeTilt, 0, 7); ctx.fill();
+      if (open < 0.7) continue;
+      ctx.fillStyle = COLORS.blobEdge;
+      ctx.beginPath(); ctx.arc(x - 0.9, y - 1.9 * big, 1.35 * big, 0, 7); ctx.fill();
+    }
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+
+// Opens the outline into a pair of jaws facing the target. The teeth are the body itself,
+// pulled into soft peaks, and the two rows fit between each other when they close.
+function openJaws(p, outline) {
+  const o = p.maw, angle = Math.atan2(p.mawY, p.mawX), flip = p.mawX < 0 ? -1 : 1;
+  const cos = Math.cos(angle), sin = Math.sin(angle), turn = Math.PI * 2;
+  // The outline as distances around the blob, starting from the front.
+  const around = outline.map(([x, y]) => {
+    const along = x * cos + y * sin, across = (y * cos - x * sin) * flip;
+    return [(Math.atan2(across, along) + turn) % turn, Math.hypot(along, across)];
+  }).sort((m, n) => m[0] - n[0]);
+  const reach = a => {
+    const i = around.findIndex(q => q[0] >= a), next = around[Math.max(i, 0)], prev = around.at(i < 0 ? -1 : i - 1);
+    const gap = (next[0] - prev[0] + turn) % turn || 1;
+    // Rounder and bigger than the stretched shape it flies in, so both jaws are plump.
+    return lerp(lerp(prev[1], next[1], (a - prev[0] + turn) % turn / gap), BLOB_R * 1.35, 0.8 * o);
+  };
+  const gape = 0.75 * o, jaws = [];
+  for (let i = 0; i <= 48; i++) {
+    const a = i / 48 * turn, r = reach(a % turn), at = gape + a * (1 - gape * 2 / turn);
+    jaws.push([Math.cos(at) * r, Math.sin(at) * r]);
+  }
+  const lip = reach(0), hinge = lerp(lip, -5, clamp(o * 2, 0, 1));
+  const row = (side, start) => {
+    const lx = Math.cos(gape) * lip, ly = Math.sin(gape) * lip * side, points = [];
+    const length = Math.hypot(lx - hinge, ly) || 1, nx = ly / length, ny = -(lx - hinge) / length;
+    [10, 9, 7].forEach((size, tooth) => {
+      for (let i = 0; i <= 8; i++) {
+        const t = start + (tooth + i / 8) * 0.27, peak = size * o * Math.sin(i / 8 * Math.PI) ** 1.4 * side;
+        points.push([lerp(lx, hinge, t) + nx * peak, lerp(ly, 0, t) + ny * peak]);
+      }
+    });
+    return points;
+  };
+  jaws.push(...row(-1, 0.02), [hinge, 0], ...row(1, 0.14).reverse());
+  return jaws.map(([x, y]) => [x * cos - y * flip * sin, x * sin + y * flip * cos]);
+}
+
+// Just swallowed: shrinking away between the closing jaws.
+function drawMeal() {
+  const p = player, left = p.bite / TUNE.biteTime;
+  if (p.bite <= 0) return;
+  ctx.save(); ctx.translate(p.x + p.mawX * 14 * left, p.y + p.mawY * 14 * left); ctx.rotate(left * 4);
+  trianglePath(ENEMY_R * 0.9 * left, 0); paintEnemy(p.slime);
+  ctx.restore();
+}
+
+// Zs drifting up from a sleeping blob, or an exclamation mark over a startled one.
+function drawMood() {
+  const p = player;
+  if (p.startled) text('!', p.x, p.y - BLOB_R - 24, 34, COLORS.tongue, 'center', 800);
+  for (let i = 0; p.asleep && i < 3; i++) {
+    const age = p.idle - TUNE.snoozeAfter - 0.3 - i * 0.8;
+    if (age < 0) break;
+    const t = age % 2.4 / 2.4;
+    ctx.globalAlpha = Math.sin(t * Math.PI);
+    text('z', p.x + 20 + t * 22 + Math.sin(t * 7) * 4, p.y - 24 - t * 44, 14 + t * 12);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// Range circle, plus a trail of dots: big and bright up to a locked target's ring, small
+// and faint if there is none. Pale dots, so it never looks like the solid, warm tongue.
+function drawAim(target) {
+  ctx.strokeStyle = COLORS.blobEdge;
+  ctx.globalAlpha = 0.25; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(player.x, player.y, TUNE.grappleRange, 0, 7); ctx.stroke();
+  const to = target || mouse, d = dist(to, player) || 1;
+  const dx = (to.x - player.x) / d, dy = (to.y - player.y) / d;
+  const from = BLOB_R + 14, until = target ? d - 38 : Math.min(d, TUNE.grappleRange);
+  if (until > from) {
+    ctx.globalAlpha = target ? 1 : 0.45; ctx.lineWidth = target ? 6 : 3.5;
+    ctx.lineCap = 'round'; ctx.setLineDash([0, 18]);
+    ctx.beginPath();
+    ctx.moveTo(player.x + dx * from, player.y + dy * from);
+    ctx.lineTo(player.x + dx * until, player.y + dy * until);
+    ctx.stroke();
+    ctx.lineCap = 'butt'; ctx.setLineDash([]);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawWorld() {
+  ctx.fillStyle = COLORS.sky; ctx.fillRect(0, 0, W, H);
+  for (const p of PLATFORMS) {
+    ctx.fillStyle = COLORS.platform; ctx.fillRect(p.x, p.y, p.w, p.h);
+    ctx.fillStyle = COLORS.platformTop; ctx.fillRect(p.x, p.y, p.w, 3);
+  }
+
+  const aiming = mode === 'play' && input.aiming && !grapple;
+  const target = mode === 'play' && !grapple ? findTarget() : null;
+
+  // Dim the arena as time slows, so the blob and triangles stand out.
+  ctx.fillStyle = `rgba(4, 6, 12, ${0.55 * clamp((1 - timeScale) / (1 - TUNE.aimTimeScale || 1), 0, 1)})`;
+  ctx.fillRect(0, 0, W, H);
+  if (aiming) drawAim(target);
+
+  for (const w of warnings) {
+    ctx.save(); ctx.translate(w.x, w.y);
+    ctx.globalAlpha = 0.35 + 0.5 * w.t / TUNE.spawnWarning;
+    ctx.rotate(-Math.PI / 2);
+    trianglePath(ENEMY_R * (1.8 - 0.8 * w.t / TUNE.spawnWarning), 0);
+    ctx.setLineDash([5, 5]); ctx.lineWidth = 2; ctx.strokeStyle = shade(w.slime, LIGHT); ctx.stroke();
+    ctx.restore();
+  }
+
+  for (const e of enemies) {
+    ctx.save(); ctx.translate(e.x, e.y); ctx.scale(e.dir, 1);
+    trianglePath(ENEMY_R, e.alert * 0.5); paintEnemy(e.slime);
+    ctx.restore();
+    if (e === target) {
+      ctx.beginPath(); ctx.arc(e.x, e.y, 32, 0, 7);
+      ctx.setLineDash([8, 6]); ctx.lineWidth = 2.5; ctx.strokeStyle = COLORS.tongue; ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  if (grapple) {
+    ctx.beginPath(); ctx.moveTo(player.x, player.y); ctx.lineTo(grapple.x, grapple.y);
+    ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.strokeStyle = COLORS.tongue; ctx.stroke();
+    ctx.beginPath(); ctx.arc(grapple.x, grapple.y, 8, 0, 7); ctx.fillStyle = COLORS.tongue; ctx.fill();
+    ctx.lineCap = 'butt';
+  }
+
+  drawMeal();
+  drawBlob();
+  drawMood();
+
+  for (const b of bits) {
+    ctx.globalAlpha = clamp(b.life * 2, 0, 1);
+    ctx.fillStyle = b.color; ctx.fillRect(b.x - 3, b.y - 3, 6, 6);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function text(str, x, y, size, color = COLORS.text, align = 'center', weight = 600) {
+  ctx.font = `${weight} ${size}px "Segoe UI", system-ui, sans-serif`;
+  ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.fillStyle = color; ctx.fillText(str, x, y);
+}
+
+function drawHud() {
+  if (practice) { text('Practice', 24, 36, 24, COLORS.dim, 'left'); return; }
+  for (let i = 0; i < TUNE.health; i++) {
+    ctx.beginPath(); ctx.arc(36 + i * 34, 36, 11, 0, 7);
+    ctx.lineWidth = 2.5; ctx.strokeStyle = COLORS.blobEdge; ctx.stroke();
+    if (i < player.health) { ctx.fillStyle = shade(player.slime, MAIN); ctx.fill(); }
+  }
+  text(String(eaten), W / 2, 38, 40);
+  text(`Best ${best}`, W - 24, 36, 20, COLORS.dim, 'right');
+}
+
+function drawPanel(title, lines, prompt) {
+  ctx.fillStyle = 'rgba(8, 10, 16, 0.78)'; ctx.fillRect(0, 0, W, H);
+  text(title, W / 2, 210, 64);
+  lines.forEach((line, i) => text(line, W / 2, 290 + i * 34, 24, COLORS.dim, 'center', 400));
+  text(prompt, W / 2, 322 + lines.length * 34, 26, COLORS.tongue);
+}
+
+function draw() {
+  ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+  drawWorld();
+  if (mode !== 'title') drawHud();
+  if (mode === 'title') drawPanel('Blob Arena', [
+    'Move: A / D or the arrow keys',
+    'Jump: tap Space for a small hop, press longer for a full jump, again in the air to double jump',
+    'Wall jump: jump while touching either side of the arena',
+    'Grapple: hold the mouse button to slow time and aim, let go to eat the ringed triangle',
+    'Cancel a grapple: jump',
+    'Drop through a platform: S or Down',
+    'Practice mode: T      Sound on or off: M',
+  ], 'Click or press Space to start');
+  if (muted) text('Sound off (M)', W - 24, 690, 18, COLORS.dim, 'right');
+  if (mode === 'title' && changedKeys().some(k => k !== 'volume')) text('Using your practice settings', W / 2, 680, 20, COLORS.text);
+  if (mode === 'paused') drawPanel('Paused', [], 'Click or press Space to continue');
+  if (mode === 'over') drawPanel('Game over', [`Triangles eaten: ${eaten}`, `Best: ${best}`], 'Press R or click to play again');
+}
+
+// --- Practice panel --------------------------------------------------------
+
+const px = v => `${v} px`, speed = v => `${v} px/s`, percent = v => `${Math.round(v * 100)}%`;
+const seconds = v => `${v.toFixed(2)} s`, plain = v => String(v);
+
+// key, label, lowest, highest, step, how to show it
+const SLIDERS = {
+  'Sound (M = on or off)': [
+    ['volume', 'Volume', 0, 1, 0.05, percent],
+  ],
+  'Movement': [
+    ['moveSpeed', 'Top speed', 100, 800, 10, speed],
+    ['groundAccel', 'Ground start/stop', 500, 8000, 100, plain],
+    ['airAccel', 'Air start/stop', 0, 8000, 100, plain],
+  ],
+  'Jump': [
+    ['jumpMinHeight', 'Light tap height', 40, 250, 5, px],
+    ['jumpMaxHeight', 'Full jump height', 100, 600, 10, px],
+    ['jumpTapTime', 'Longest light tap', 0, 0.2, 0.01, seconds],
+    ['jumpHoldTime', 'Press for full jump', 0.1, 0.6, 0.01, seconds],
+    ['airJumps', 'Air jumps (0 = off)', 0, 3, 1, plain],
+    ['airJumpScale', 'Air jump height', 0.3, 1.5, 0.05, percent],
+    ['airJumpSnap', 'Air jump turn', 0, 1, 0.05, percent],
+    ['wallJumpScale', 'Wall jump (0 = off)', 0, 1.5, 0.05, percent],
+    ['wallJumpPush', 'Wall jump push', 100, 1200, 10, speed],
+    ['wallStickTime', 'Wall stick time', 0, 1.5, 0.05, seconds],
+    ['wallSlideTime', 'Slide until freefall', 0, 3, 0.05, seconds],
+    ['gravity', 'Gravity (low = floaty)', 600, 5000, 50, plain],
+  ],
+  'Aiming': [
+    ['aimTimeScale', 'Speed while aiming', 0.02, 1, 0.01, percent],
+    ['aimEase', 'Slowdown snappiness', 2, 60, 1, plain],
+    ['grappleAimHelp', 'Aim help', 5, 150, 5, px],
+  ],
+  'Blob': [
+    ['restFlatten', 'Flatten when resting', 0, 0.5, 0.05, percent],
+    ['hitFlatten', 'Splat on impact', 0, 2, 0.1, percent],
+    ['fallFlatten', 'Splat after a long fall', 0, 2, 0.1, percent],
+    ['lean', 'Lean and stretch', 0, 2, 0.1, percent],
+    ['wobble', 'Wobble', 0, 2, 0.1, percent],
+    ['solidness', 'Body solidness', 0.2, 1, 0.05, percent],
+    ['biteTime', 'Bite (0 = off)', 0, 0.6, 0.01, seconds],
+    ['snoozeAfter', 'Snooze after', 1, 30, 0.5, seconds],
+    ['wakeHop', 'Startled hop', 0, 150, 5, px],
+    ['dizzyTime', 'Dizzy after a wall fall', 0, 5, 0.1, seconds],
+  ],
+  'Grapple': [
+    ['grappleRange', 'Range', 150, 1400, 10, px],
+    ['grappleHookSpeed', 'Tongue speed', 500, 8000, 100, speed],
+    ['grappleHover', 'Hover before flight', 0, 1.5, 0.05, seconds],
+    ['pullAccel', 'Pull acceleration', 300, 12000, 100, plain],
+    ['pullMinStart', 'Lowest starting speed', 20, 1500, 10, plain],
+    ['pullMaxSpeed', 'Top grapple speed', 500, 3000, 50, plain],
+    ['flingMinHop', 'Lowest bounce', 0, 800, 10, plain],
+    ['flingFade', 'Fling fade', 0, 8, 0.1, plain],
+  ],
+};
+
+const DEFAULTS = { ...TUNE };
+const panel = document.getElementById('panel'), stage = document.getElementById('stage');
+const copyButton = document.getElementById('copy'), copyText = document.getElementById('copyText');
+const rows = new Map();
+const changedKeys = () => [...rows.keys()].filter(k => TUNE[k] !== DEFAULTS[k]);
+
+function setTune(key, value) {
+  TUNE[key] = value;
+  const { row, input, output, was, show } = rows.get(key);
+  const changed = value !== DEFAULTS[key];
+  input.value = value;
+  output.textContent = show(value);
+  input.setAttribute('aria-valuetext', show(value));
+  row.classList.toggle('changed', changed);
+  was.style.visibility = changed ? 'visible' : 'hidden';   // keeps its space, so rows never shift mid-drag
+  copyButton.disabled = document.getElementById('resetAll').disabled = !changedKeys().length;
+  copyText.hidden = true;
+}
+
+// Only changed values are kept, so new defaults in this file still take effect.
+function saveTune() {
+  const changed = Object.fromEntries(changedKeys().map(k => [k, TUNE[k]]));
+  try { localStorage.setItem('blobArenaTune', JSON.stringify(changed)); } catch {}
+}
+
+function buildPanel() {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem('blobArenaTune')) || {}; } catch {}
+
+  for (const [group, items] of Object.entries(SLIDERS)) {
+    const h = document.createElement('h2');
+    h.textContent = group;
+    document.getElementById('sliders').append(h);
+    for (const [key, name, min, max, step, show] of items) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = `<div class="head"><label for="t-${key}">${name}</label>
+        <button class="was" title="Put back the original value">was ${show(DEFAULTS[key])}</button><output></output></div>
+        <input type="range" id="t-${key}" min="${min}" max="${max}" step="${step}">`;
+      const [input, output, was] = ['input', 'output', '.was'].map(q => row.querySelector(q));
+      rows.set(key, { row, input, output, was, show });
+      input.addEventListener('input', () => { setTune(key, Number(input.value)); saveTune(); });
+      was.addEventListener('click', () => { setTune(key, DEFAULTS[key]); saveTune(); });
+      document.getElementById('sliders').append(row);
+      const v = saved[key];
+      setTune(key, Number.isFinite(v) ? clamp(v, min, max) : DEFAULTS[key]);
+    }
+  }
+  saveTune();   // forget saved values that match the defaults by now
+}
+
+copyButton.addEventListener('click', async () => {
+  const str = 'Blob Arena settings\n' + changedKeys().map(k => `${k}: ${TUNE[k]},  // was ${DEFAULTS[k]}`).join('\n');
+  try {
+    await navigator.clipboard.writeText(str);
+    copyButton.textContent = 'Copied';
+    setTimeout(() => { copyButton.textContent = 'Copy changes'; }, 1500);
+  } catch {
+    // No clipboard access: show the text to copy by hand.
+    copyText.value = str; copyText.hidden = false; copyText.focus(); copyText.select();
+  }
+});
+document.getElementById('resetAll').addEventListener('click', () => {
+  for (const key of rows.keys()) setTune(key, DEFAULTS[key]);
+  saveTune();
+});
+document.getElementById('leave').addEventListener('click', () => setPractice(false));
+document.getElementById('dummiesMove').addEventListener('change', e => { dummiesMove = e.target.checked; });
+
+// After a mouse click in the panel, hand the keyboard straight back to the game.
+addEventListener('pointerup', () => setTimeout(() => {
+  const el = document.activeElement;
+  if (panel.contains(el) && el !== copyText) el.blur();
+}));
+
+// --- Input and main loop ---------------------------------------------------
+
+function setPractice(on) {
+  practice = on;
+  panel.hidden = !on;
+  resize(); reset();
+  mode = on ? 'play' : 'title';
+}
+
+function startOrResume() {
+  if (mode === 'paused') { clearInput(); mode = 'play'; return; }
+  reset(); mode = 'play';
+}
+
+const menu = document.getElementById('menu');   // back to the hub, only shown when not playing
+const inPanel = e => e.target instanceof Element && panel.contains(e.target);
+
+addEventListener('keydown', e => {
+  wakeAudio();
+  if (inPanel(e)) return;   // the keyboard is adjusting a slider
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === 'KeyM') { setMuted(!muted); return; }
+  if (e.code === 'KeyT') { setPractice(!practice); return; }
+  if (mode !== 'play') {
+    if (e.code === 'KeyH' && !e.ctrlKey && !e.metaKey) { menu.click(); return; }
+    if (mode === 'over' ? e.code === 'KeyR' : e.code === 'Space') startOrResume();
+    return;
+  }
+  keys.add(e.code);
+  if (e.code === 'Space') input.jumpHeld = input.jumpPressed = true;
+  if (e.code === 'KeyS' || e.code === 'ArrowDown') input.drop = true;
+  if (e.code === 'Escape' || e.code === 'KeyP') mode = 'paused';
+});
+addEventListener('keyup', e => {
+  keys.delete(e.code);
+  if (e.code === 'Space') input.jumpHeld = false;
+});
+function aim(e) {
+  const r = canvas.getBoundingClientRect();
+  mouse.x = (e.clientX - r.left) / r.width * W;
+  mouse.y = (e.clientY - r.top) / r.height * H;
+}
+addEventListener('pointermove', aim);
+addEventListener('pointerdown', e => {
+  wakeAudio();
+  aim(e);
+  if (e.button !== 0 || inPanel(e) || e.target === menu) return;
+  if (mode === 'play') {
+    input.aiming = true;
+    canvas.setPointerCapture(e.pointerId);   // still hear the release outside the window
+  }
+  // A short delay stops a panicked last click from skipping the score screen.
+  else if (mode !== 'over' || performance.now() - overAt > 600) startOrResume();
+});
+addEventListener('pointerup', e => {
+  aim(e);
+  if (input.aiming && mode === 'play') input.fire = true;
+  input.aiming = false;
+});
+addEventListener('pointercancel', () => { input.aiming = false; });
+addEventListener('blur', () => { if (mode === 'play') mode = 'paused'; clearInput(); });
+
+function resize() {
+  const scale = Math.min(stage.clientWidth / W, stage.clientHeight / H), dpr = devicePixelRatio || 1;
+  canvas.style.width = `${W * scale}px`; canvas.style.height = `${H * scale}px`;
+  canvas.width = Math.round(W * scale * dpr); canvas.height = Math.round(H * scale * dpr);
+}
+addEventListener('resize', resize);
+
+let last = performance.now(), bank = 0, overAt = 0;
+function frame(now) {
+  bank = Math.min(bank + (now - last) / 1000, 0.1);
+  last = now;
+  while (bank >= STEP) {
+    bank -= STEP;
+    if (mode === 'play') { tick(STEP); if (mode === 'over') overAt = now; }
+    else if (mode === 'title') updateFace(player, STEP);
+  }
+  if (audio) updateSound(audio);
+  menu.hidden = mode === 'play';
+  draw();
+  requestAnimationFrame(frame);
+}
+
+buildPanel(); reset(); resize(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
