@@ -91,6 +91,8 @@ const TUNE = {
   lean: 1,                 // how far it leans into its movement, and stretches when it flies
   wobble: 1,               // how much its surface ripples after being disturbed
   dizzyTime: 1.5,          // how long its eyes spin after falling off a wall slide onto the floor
+  snoozeAfter: 5,          // seconds without any input until it falls asleep
+  wakeHop: 30,             // height of the startled hop when it wakes up
   health: 3,
   hurtSafeTime: 1.2,
   enemySpeed: 85,
@@ -163,6 +165,7 @@ function reset() {
     lookX: 0, lookY: 0,                // where the eyes sit on the body, -1 to 1 each way
     roll: 0,                           // how far the face has turned, in radians
     tumbling: false, dizzy: 0,         // falling off a wall slide, and seconds of dizziness left
+    idle: 0, asleep: false, startled: false,
     squash: 0, squashV: 0,   // springy: positive is flat and wide, negative is tall
   };
   enemies = []; bits = [];
@@ -233,7 +236,8 @@ function updateFace(p, dt) {
   const rolling = p.cling !== 0 && !p.ground && p.vy >= 0;
   let x = 0, y = 0;
   p.dizzy = Math.max(0, p.dizzy - dt);
-  if (p.dizzy > 0) { x = 0.3 * Math.sin(time * 7); y = 0.25 * Math.cos(time * 7); }
+  if (p.asleep) y = 0.35;
+  else if (p.dizzy > 0) { x = 0.3 * Math.sin(time * 7); y = 0.25 * Math.cos(time * 7); }
   else if (isHovering()) { x = p.coilX; y = p.coilY; }
   else if (input.aiming || (p.ground && Math.abs(p.vx) < 30)) {
     const d = dist(mouse, p) || 1;
@@ -361,12 +365,35 @@ function endJumpEarly(p) {
   p.jump.gravity = Math.max(TUNE.gravity, p.vy * p.vy / (2 * left));
 }
 
+// Any input wakes it with a small hop. Control comes back when it lands.
+function wakeUp(p) {
+  p.asleep = false; p.startled = true;
+  p.vx = 0; p.vy = -Math.sqrt(2 * TUNE.gravity * TUNE.wakeHop);
+  p.ground = null; p.coyote = 0; p.buffer = 0;
+  p.squashV = -9;
+  p.safe = Math.max(p.safe, 0.3);
+  input.jumpPressed = input.drop = false;   // these were spent on waking it
+}
+
+function updateSnooze(p, dt) {
+  const busy = keys.size > 0 || input.jumpHeld || input.jumpPressed || input.aiming || input.fire;
+  if (busy || !p.ground || Math.abs(p.vx) > 5 || p.dizzy > 0) {
+    if (p.asleep) wakeUp(p);
+    p.idle = 0;
+  } else {
+    p.idle += dt;
+    p.asleep = p.idle >= TUNE.snoozeAfter;
+  }
+}
+
 function updatePlayer(dt) {
   const p = player;
   p.safe = Math.max(0, p.safe - dt);
+  updateSnooze(p, dt);
 
   // Squash spring runs in every state so the wobble never freezes.
-  p.squashV += (-p.squash * 420 - p.squashV * 19) * dt;
+  const breath = p.asleep ? 0.08 + 0.06 * Math.sin(p.idle * 2) : 0;
+  p.squashV += ((breath - p.squash) * 420 - p.squashV * 19) * dt;
   p.squash = clamp(p.squash + p.squashV * dt, -0.45, 0.55);
 
   // Presses are timed in real seconds, so they feel the same in slow motion.
@@ -379,6 +406,12 @@ function updatePlayer(dt) {
   if (side) { p.wall = side; p.wallTime = 0.1; } else p.wallTime = Math.max(0, p.wallTime - dt);
   if (p.ground || side !== p.cling || TUNE.wallJumpScale === 0) p.cling = 0;
 
+  if (p.startled) {
+    p.vy += TUNE.gravity * dt;
+    movePlayer(p, dt);
+    if (p.ground) p.startled = false;
+    return;
+  }
   if (isHovering()) {
     // Glide to a stop in midair, with no gravity or steering.
     const keep = Math.exp(-14 * dt);
@@ -492,6 +525,7 @@ function hurtPlayer(from) {
   p.vx = Math.sign(p.x - from.x || 1) * 420;
   p.vy = -420;
   p.ground = null; p.coyote = 0; p.jump = null; p.flung = false; p.tumbling = false;
+  p.asleep = p.startled = false; p.idle = 0;
   grapple = null;
   burst(p.x, p.y, COLORS.blob, 10);
   if (p.health <= 0) {
@@ -534,7 +568,8 @@ function fireGrapple() {
 const isHovering = () => grapple !== null && grapple.phase !== 'pull';
 
 function updateGrapple(dt) {
-  if (input.fire) { fireGrapple(); input.fire = false; }
+  // A shot let go while the blob is waking up waits until it has landed.
+  if (input.fire && !player.asleep && !player.startled) { fireGrapple(); input.fire = false; }
   if (!isHovering()) return;
   const g = grapple, e = g.target, p = player;
   g.t += dt / timeScale;   // real seconds, like jump presses
@@ -661,7 +696,7 @@ function burst(x, y, color, n) {
 
 // Advances one real-time step, slowed down while the player is aiming.
 function tick(realDt) {
-  const goal = input.aiming && !grapple ? TUNE.aimTimeScale : 1;
+  const goal = input.aiming && !grapple && !player.startled ? TUNE.aimTimeScale : 1;
   timeScale += (goal - timeScale) * Math.min(1, TUNE.aimEase * realDt);
   update(realDt * timeScale);
 }
@@ -751,15 +786,39 @@ function drawBlob() {
     }
     ctx.lineCap = 'butt';
   } else {
-    // Tall ovals that tip with the body, each with a small shine near the top.
+    // Tall ovals that tip with the body, each with a small shine near the top. They droop
+    // shut before a snooze and go wide when the blob is startled.
+    const open = clamp((TUNE.snoozeAfter - p.idle) / 0.6, 0, 1), big = p.startled ? 1.3 : 1;
     for (const [x, y] of eyes) {
+      ctx.beginPath();
+      if (open < 0.25) {
+        ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.strokeStyle = COLORS.ink;
+        ctx.arc(x, y - 2, 4.2, 0.45, Math.PI - 0.45); ctx.stroke();
+        ctx.lineCap = 'butt';
+        continue;
+      }
       ctx.fillStyle = COLORS.ink;
-      ctx.beginPath(); ctx.ellipse(x, y, EYE_W, EYE_H, eyeTilt, 0, 7); ctx.fill();
+      ctx.ellipse(x, y, EYE_W * big, EYE_H * big * open, eyeTilt, 0, 7); ctx.fill();
+      if (open < 0.7) continue;
       ctx.fillStyle = COLORS.blobEdge;
-      ctx.beginPath(); ctx.arc(x - 0.9, y - 1.9, 1.35, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(x - 0.9, y - 1.9 * big, 1.35 * big, 0, 7); ctx.fill();
     }
   }
   ctx.restore();
+  ctx.globalAlpha = 1;
+}
+
+// Zs drifting up from a sleeping blob, or an exclamation mark over a startled one.
+function drawMood() {
+  const p = player;
+  if (p.startled) text('!', p.x, p.y - BLOB_R - 24, 34, COLORS.tongue, 'center', 800);
+  for (let i = 0; p.asleep && i < 3; i++) {
+    const age = p.idle - TUNE.snoozeAfter - 0.3 - i * 0.8;
+    if (age < 0) break;
+    const t = age % 2.4 / 2.4;
+    ctx.globalAlpha = Math.sin(t * Math.PI);
+    text('z', p.x + 20 + t * 22 + Math.sin(t * 7) * 4, p.y - 24 - t * 44, 14 + t * 12);
+  }
   ctx.globalAlpha = 1;
 }
 
@@ -829,6 +888,7 @@ function drawWorld() {
   }
 
   drawBlob();
+  drawMood();
 
   for (const b of bits) {
     ctx.globalAlpha = clamp(b.life * 2, 0, 1);
@@ -915,6 +975,8 @@ const SLIDERS = {
     ['hitFlatten', 'Splat on impact', 0, 2, 0.1, percent],
     ['lean', 'Lean and stretch', 0, 2, 0.1, percent],
     ['wobble', 'Wobble', 0, 2, 0.1, percent],
+    ['snoozeAfter', 'Snooze after', 1, 30, 0.5, seconds],
+    ['wakeHop', 'Startled hop', 0, 150, 5, px],
     ['dizzyTime', 'Dizzy after a wall fall', 0, 5, 0.1, seconds],
   ],
   'Grapple': [
