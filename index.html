@@ -90,6 +90,7 @@ const TUNE = {
   hitFlatten: 1,           // how hard it splats when it hits one
   fallFlatten: 1,          // extra pancake after a long fall (not one down a wall)
   lean: 1,                 // how far it leans into its movement, and stretches when it flies
+  solidness: 0.8,          // how hard it is to see through the blob (1 = solid)
   wobble: 1,               // how much its surface ripples after being disturbed
   dizzyTime: 1.5,          // how long its eyes spin after falling off a wall slide onto the floor
   biteTime: 0.13,          // how long before and after a bite the jaws are open (0 = no jaws)
@@ -795,6 +796,63 @@ function fitEyes(eyes, outline, angle, safe) {
   return moved;
 }
 
+// x across the body from -1 to 1, size, rising speed, head start
+const BUBBLES = [[-0.45, 2.2, 0.21, 0.1], [0.35, 3, 0.15, 0.55], [0.05, 1.5, 0.27, 0.8], [0.6, 1.7, 0.19, 0.3], [-0.15, 2.5, 0.13, 0.95]];
+
+// See-through slime: clearer at the top and denser below, with liquid sloshing inside,
+// bubbles drifting up and a wet shine that follows the outline.
+function paintGel(p, outline, body) {
+  const xs = outline.map(q => q[0]), ys = outline.map(q => q[1]);
+  const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+  const mx = (left + right) / 2, high = bottom - top, a = TUNE.solidness;
+  const path = new Path2D();
+  for (const [x, y] of outline) path.lineTo(x, y);
+  path.closePath();
+
+  ctx.save(); ctx.clip(path);
+  const depth = ctx.createLinearGradient(0, top, 0, bottom);
+  depth.addColorStop(0, `rgba(150, 242, 255, ${a})`);
+  depth.addColorStop(0.55, `rgba(118, 230, 255, ${a})`);
+  depth.addColorStop(1, `rgba(72, 192, 250, ${Math.min(a * 1.2, 1)})`);
+  ctx.fillStyle = depth; ctx.fillRect(left, top, right - left, high);
+
+  // The liquid level tips against the lean and ripples with the body.
+  ctx.beginPath(); ctx.moveTo(left, bottom);
+  for (let i = 0; i <= 16; i++) {
+    const x = lerp(left, right, i / 16);
+    ctx.lineTo(x, top + high * 0.52 + (x - mx) * p.lean * 0.7 + Math.sin(i * 0.8 + time * 4) * (1 + p.ripple * 25));
+  }
+  ctx.lineTo(right, bottom); ctx.closePath();
+  ctx.fillStyle = `rgba(40, 150, 235, ${0.28 * a})`; ctx.fill();
+
+  // Light gathers at the bottom, the way it does in a drop of water.
+  const glow = ctx.createRadialGradient(mx + 5, bottom - 4, 1, mx + 5, bottom - 4, (right - left) * 0.42);
+  glow.addColorStop(0, 'rgba(214, 252, 255, 0.6)'); glow.addColorStop(1, 'rgba(214, 252, 255, 0)');
+  ctx.fillStyle = glow; ctx.fillRect(left, top, right - left, high);
+
+  for (const [across, size, rise, start] of BUBBLES) {
+    const t = (time * rise + start) % 1, fade = Math.sin(t * Math.PI);
+    const x = mx + across * (right - left) * 0.36 + Math.sin(t * 11) * 1.5, y = bottom - 4 - t * (high - 9);
+    ctx.beginPath(); ctx.arc(x, y, size, 0, 7);
+    ctx.fillStyle = `rgba(235, 253, 255, ${0.22 * fade})`; ctx.fill();
+    ctx.lineWidth = 0.9; ctx.strokeStyle = `rgba(240, 254, 255, ${0.8 * fade})`; ctx.stroke();
+  }
+
+  // A darker skin just inside the edge gives it thickness.
+  ctx.lineWidth = 9; ctx.strokeStyle = 'rgba(38, 138, 225, 0.24)'; ctx.stroke(path);
+
+  // The wet shine hugs the upper left of the body.
+  const shine = (from, to, inset, width) => {
+    ctx.beginPath();
+    for (let i = from; i <= to; i++) ctx.lineTo(lerp(body[i][0], mx, inset), lerp(body[i][1], (top + bottom) / 2, inset));
+    ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)'; ctx.stroke();
+  };
+  shine(43, 49, 0.24, 3.6); shine(40, 40.5, 0.24, 3);
+  ctx.restore();
+
+  ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.blobEdge; ctx.stroke(path);
+}
+
 function drawBlob() {
   const p = player;
   if (p.safe > 0.3 && Math.floor(p.safe * 12) % 2) ctx.globalAlpha = 0.35;
@@ -804,11 +862,7 @@ function drawBlob() {
     clamp(x, -p.x - shift.x, W - p.x - shift.x), Math.min(y, PLATFORMS[0].y - p.y - shift.y)]);
   ctx.save();
   ctx.translate(p.x + shift.x, p.y + shift.y);
-  ctx.beginPath();
-  for (const [x, y] of points) ctx.lineTo(x, y);
-  ctx.closePath();
-  ctx.fillStyle = COLORS.blob; ctx.fill();
-  ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.blobEdge; ctx.stroke();
+  paintGel(p, points, body);
 
   const cos = Math.cos(p.roll), sin = Math.sin(p.roll);
   // Facing sideways brings the eyes closer together, as if the head had turned. Not while
@@ -1078,6 +1132,7 @@ const SLIDERS = {
     ['fallFlatten', 'Splat after a long fall', 0, 2, 0.1, percent],
     ['lean', 'Lean and stretch', 0, 2, 0.1, percent],
     ['wobble', 'Wobble', 0, 2, 0.1, percent],
+    ['solidness', 'Body solidness', 0.2, 1, 0.05, percent],
     ['biteTime', 'Bite (0 = off)', 0, 0.6, 0.01, seconds],
     ['snoozeAfter', 'Snooze after', 1, 30, 0.5, seconds],
     ['wakeHop', 'Startled hop', 0, 150, 5, px],
