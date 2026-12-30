@@ -124,10 +124,24 @@ const PLATFORMS = [
 
 const COLORS = {
   sky: '#141823', platform: '#39415a', platformTop: '#8d99bd',
-  blob: '#7fe3ff', blobEdge: '#e4f9ff', ink: '#0d1220',
-  enemy: '#33254f', enemyEdge: '#f4ecff',
+  blobEdge: '#e4f9ff', ink: '#0d1220', enemyEdge: '#f4ecff',
   tongue: '#ffd9a0', text: '#eef2ff', dim: '#a7b0cc',
 };
+
+// Triangle colors, which the blob takes on by eating them: light, main and deep shades as
+// red, green, blue. Picked to stay
+// distinct for red/green colorblind eyes. They mean nothing in play.
+const SLIMES = [
+  [150, 242, 255, 118, 230, 255, 40, 146, 232],   // aqua, which the blob starts as
+  [255, 250, 196, 255, 236, 120, 240, 164, 40],   // lemon
+  [255, 176, 100, 246, 122, 40, 224, 72, 30],     // tangerine
+  [255, 180, 212, 255, 112, 170, 206, 40, 120],   // pink
+  [222, 200, 255, 190, 150, 255, 120, 72, 228],   // violet
+  [122, 156, 255, 66, 104, 245, 28, 48, 190],     // blue
+];
+const LIGHT = 0, MAIN = 3, DEEP = 6;
+const shade = (slime, from, alpha = 1, white = 0) =>
+  `rgba(${[0, 1, 2].map(i => Math.round(lerp(slime[from + i], 255, white))).join()}, ${alpha})`;
 
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
@@ -173,13 +187,27 @@ function reset() {
     maw: 0, mawX: 1, mawY: 0,          // how far the mouth is open, and which way it faces
     bite: 0,                           // seconds the mouth stays open after eating
     dent: 0, dentV: 0,                 // springy: how far the middle has caved in after a heavy landing
+    lump: 0,                           // lopsided while rolling down a wall, so the turning shows
+    swirl: 0,                          // how much the bubbles are whirling around, 0 to 1
+    slime: SLIMES[0], oldSlime: SLIMES[0],   // its color, and the one that is washing over
+    wash: 1,                           // how far the new color has spread from the mouth, 0 to 1
     squash: 0, squashV: 0,   // springy: positive is flat and wide, negative is tall
   };
   enemies = []; bits = [];
-  warnings = practice ? DUMMIES.map(home => ({ ...home, home, t: TUNE.spawnWarning })) : [];
+  warnings = [];
+  if (practice) for (const home of DUMMIES) warn({ ...home, home, t: TUNE.spawnWarning });
   grapple = null;
   eaten = 0; time = 0; timeScale = 1; spawnTimer = 0.4;
   clearInput();
+}
+
+// A triangle is about to appear, in whichever color is rarest right now. Never the
+// blob's own, so eating nearly always changes it.
+function warn(spot) {
+  const others = SLIMES.filter(c => c !== player.slime);
+  const count = c => [...enemies, ...warnings].filter(e => e.slime === c).length;
+  const fewest = Math.min(...others.map(count)), rare = others.filter(c => count(c) === fewest);
+  warnings.push({ ...spot, slime: rare[Math.floor(Math.random() * rare.length)] });
 }
 
 function clearInput() {
@@ -262,6 +290,11 @@ function updateFace(p, dt) {
   p.blinkIn -= dt;
   if (p.blinkIn <= 0) p.blinkIn = 2.5 + Math.random() * 3;
 
+  const settle = 1 - Math.exp(-10 * dt);
+  p.swirl += ((p.dizzy > 0 ? 1 : 0) - p.swirl) * settle;
+  p.lump += ((rolling ? clamp(p.vy / 250, 0, 1) : 0) - p.lump) * settle;
+  p.wash = Math.min(p.wash + dt / 0.35, 1);
+
   // Capped, because a faster spin only looks like flicker.
   if (rolling) p.roll -= p.cling * Math.min(p.vy / BLOB_R, 22) * dt;
   else {
@@ -322,6 +355,7 @@ function blobShape(p) {
   for (let i = 0; i < 72; i++) {
     const a = i / 72 * Math.PI * 2;
     const r = BLOB_R * (1 + 0.03 * TUNE.wobble * Math.sin(a * 3 + time * 5)
+      + p.lump * (0.13 * Math.cos(2 * (a - p.roll)) + 0.06 * Math.cos(3 * (a - p.roll) + 1))
       + ripple * (0.6 * Math.sin(a * 2 + time * 21) + 0.4 * Math.sin(a * 5 - time * 27)));
     let x = Math.cos(a) * r * wide, y = Math.sin(a) * r * tall;
     // Stretch along the direction of travel, mostly behind, like a droplet with a tail.
@@ -568,7 +602,7 @@ function hurtPlayer(from) {
   p.ground = null; p.coyote = 0; p.jump = null; p.flung = false; p.tumbling = false;
   p.asleep = p.startled = false; p.idle = 0;
   grapple = null;
-  burst(p.x, p.y, COLORS.blob, 10);
+  burst(p.x, p.y, shade(p.slime, MAIN), 10);
   if (p.health <= 0) {
     mode = 'over';
     if (eaten > best) {
@@ -672,7 +706,8 @@ function pullPlayer(dt) {
 
   // Arrived: eat it.
   enemies.splice(enemies.indexOf(e), 1);
-  if (e.home) warnings.push({ ...e.home, home: e.home, t: 0 });
+  p.oldSlime = p.slime; p.slime = e.slime; p.wash = 0;
+  if (e.home) warn({ ...e.home, home: e.home, t: 0 });
   eaten++;
   // Carry on in the same direction. A downward grapple bounces up off the platform
   // the enemy stood on, and a flat one gets a small hop.
@@ -687,7 +722,7 @@ function pullPlayer(dt) {
   p.squashV = 9;
   p.bite = TUNE.biteTime;
   grapple = null;
-  burst(e.x, e.y, COLORS.enemyEdge, 12);
+  burst(e.x, e.y, shade(e.slime, MAIN), 12);
 }
 
 // --- Enemies ---------------------------------------------------------------
@@ -700,13 +735,13 @@ function updateEnemies(dt) {
     for (let tries = 0; tries < 20; tries++) {
       const plat = PLATFORMS[Math.floor(Math.random() * PLATFORMS.length)];
       const spot = { x: plat.x + 30 + Math.random() * (plat.w - 60), y: plat.y - ENEMY_R, plat, t: 0 };
-      if (dist(spot, player) > 220) { warnings.push(spot); break; }
+      if (dist(spot, player) > 220) { warn(spot); break; }
     }
   }
 
   for (const w of warnings) w.t += dt;
   for (const w of warnings.filter(w => w.t >= TUNE.spawnWarning)) {
-    enemies.push({ x: w.x, y: w.y, plat: w.plat, home: w.home, dir: Math.random() < 0.5 ? -1 : 1, alert: 0, caught: false });
+    enemies.push({ x: w.x, y: w.y, plat: w.plat, home: w.home, slime: w.slime, dir: Math.random() < 0.5 ? -1 : 1, alert: 0, caught: false });
   }
   warnings = warnings.filter(w => w.t < TUNE.spawnWarning);
 
@@ -765,8 +800,8 @@ function trianglePath(size, stretch) {
   ctx.closePath();
 }
 
-function paintEnemy() {
-  ctx.fillStyle = COLORS.enemy; ctx.fill();
+function paintEnemy(slime) {
+  ctx.fillStyle = shade(slime, MAIN); ctx.fill();
   ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.enemyEdge; ctx.stroke();
 }
 
@@ -800,57 +835,96 @@ function fitEyes(eyes, outline, angle, safe) {
 const BUBBLES = [[-0.45, 2.2, 0.21, 0.1], [0.35, 3, 0.15, 0.55], [0.05, 1.5, 0.27, 0.8], [0.6, 1.7, 0.19, 0.3], [-0.15, 2.5, 0.13, 0.95]];
 
 // See-through slime: clearer at the top and denser below, with liquid sloshing inside,
-// bubbles drifting up and a wet shine that follows the outline.
+// bubbles drifting up and a wet shine that follows the outline. All of it turns with the
+// roll, so "top" and "left" here are the blob's own.
 function paintGel(p, outline, body) {
+  const cos = Math.cos(p.roll), sin = Math.sin(p.roll);
+  const turned = points => points.map(([x, y]) => [x * cos + y * sin, y * cos - x * sin]);
+  outline = turned(outline); body = turned(body);
   const xs = outline.map(q => q[0]), ys = outline.map(q => q[1]);
   const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
-  const mx = (left + right) / 2, high = bottom - top, a = TUNE.solidness;
+  const mx = (left + right) / 2, my = (top + bottom) / 2, wide = right - left, high = bottom - top;
+  const [mawX, mawY] = turned([[p.mawX * BLOB_R, p.mawY * BLOB_R]])[0];
   const path = new Path2D();
   for (const [x, y] of outline) path.lineTo(x, y);
   path.closePath();
 
-  ctx.save(); ctx.clip(path);
-  const depth = ctx.createLinearGradient(0, top, 0, bottom);
-  depth.addColorStop(0, `rgba(150, 242, 255, ${a})`);
-  depth.addColorStop(0.55, `rgba(118, 230, 255, ${a})`);
-  depth.addColorStop(1, `rgba(72, 192, 250, ${Math.min(a * 1.2, 1)})`);
-  ctx.fillStyle = depth; ctx.fillRect(left, top, right - left, high);
+  const box = { left, right, top, bottom, mx, my, wide, high };
+  ctx.save(); ctx.rotate(p.roll);
+  // After a meal the new color spreads out from the mouth, pushing the old one back.
+  const reach = p.wash * BLOB_R * 3.5;
+  for (const slime of p.wash < 1 ? [p.oldSlime, p.slime] : [p.slime]) {
+    ctx.save();
+    if (p.wash < 1) {
+      ctx.beginPath(); ctx.arc(mawX, mawY, reach, 0, Math.PI * 2);
+      if (slime === p.oldSlime) ctx.rect(-200, -200, 400, 400);
+      ctx.clip('evenodd');
+    }
+    ctx.save(); ctx.clip(path);
+    fillGel(p, slime, box);
+    // A darker skin just inside the edge gives it thickness.
+    ctx.lineWidth = 9; ctx.strokeStyle = shade(slime, DEEP, 0.24); ctx.stroke(path);
+    ctx.restore();
+    ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.strokeStyle = shade(slime, LIGHT, 1, 0.75); ctx.stroke(path);
+    ctx.restore();
+  }
 
-  // The liquid level tips against the lean and ripples with the body.
+  // The wet shine hugs the blob's upper left.
+  const count = body.length, shift = p.roll / (2 * Math.PI) * count;
+  const shine = (from, to, width) => {
+    ctx.beginPath();
+    for (let i = from; i <= to; i += 0.5) {
+      const at = ((i + shift) % count + count) % count, k = Math.floor(at);
+      const [x1, y1] = body[k], [x2, y2] = body[(k + 1) % count];
+      ctx.lineTo(lerp(lerp(x1, x2, at - k), mx, 0.24), lerp(lerp(y1, y2, at - k), my, 0.24));
+    }
+    ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)'; ctx.stroke();
+  };
+  shine(43, 49, 3.6); shine(39.5, 40, 3);
+  ctx.restore();
+}
+
+// What is inside the outline, in one color.
+function fillGel(p, slime, { left, right, top, bottom, mx, my, wide, high }) {
+  const a = TUNE.solidness;
+  const depth = ctx.createLinearGradient(0, top, 0, bottom);
+  depth.addColorStop(0, shade(slime, LIGHT, a));
+  depth.addColorStop(0.55, shade(slime, MAIN, a));
+  depth.addColorStop(1, shade(slime.map((c, i) => i < MAIN ? lerp(slime[MAIN + i], slime[DEEP + i], 0.5) : c), LIGHT, Math.min(a * 1.2, 1)));
+  ctx.fillStyle = depth; ctx.fillRect(left, top, wide, high);
+
+  // The liquid level tips against the lean, ripples with the body and swills when dizzy.
+  const tip = p.lean * 0.7 + 0.35 * p.swirl * Math.sin(time * 9);
   ctx.beginPath(); ctx.moveTo(left, bottom);
   for (let i = 0; i <= 16; i++) {
     const x = lerp(left, right, i / 16);
-    ctx.lineTo(x, top + high * 0.52 + (x - mx) * p.lean * 0.7 + Math.sin(i * 0.8 + time * 4) * (1 + p.ripple * 25));
+    ctx.lineTo(x, top + high * 0.52 + (x - mx) * tip + Math.sin(i * 0.8 + time * 4) * (1 + p.ripple * 25));
   }
   ctx.lineTo(right, bottom); ctx.closePath();
-  ctx.fillStyle = `rgba(40, 150, 235, ${0.28 * a})`; ctx.fill();
+  ctx.fillStyle = shade(slime, DEEP, 0.28 * a); ctx.fill();
 
   // Light gathers at the bottom, the way it does in a drop of water.
-  const glow = ctx.createRadialGradient(mx + 5, bottom - 4, 1, mx + 5, bottom - 4, (right - left) * 0.42);
-  glow.addColorStop(0, 'rgba(214, 252, 255, 0.6)'); glow.addColorStop(1, 'rgba(214, 252, 255, 0)');
-  ctx.fillStyle = glow; ctx.fillRect(left, top, right - left, high);
+  const glow = ctx.createRadialGradient(mx + 5, bottom - 4, 1, mx + 5, bottom - 4, wide * 0.42);
+  glow.addColorStop(0, shade(slime, LIGHT, 0.6, 0.65)); glow.addColorStop(1, shade(slime, LIGHT, 0, 0.65));
+  ctx.fillStyle = glow; ctx.fillRect(left, top, wide, high);
 
-  for (const [across, size, rise, start] of BUBBLES) {
-    const t = (time * rise + start) % 1, fade = Math.sin(t * Math.PI);
-    const x = mx + across * (right - left) * 0.36 + Math.sin(t * 11) * 1.5, y = bottom - 4 - t * (high - 9);
+  // Bubbles drift up and fade. When dizzy they whirl around the middle instead, with tails.
+  BUBBLES.forEach(([across, size, rise, start], i) => {
+    const t = (time * rise + start) % 1, fade = lerp(Math.sin(t * Math.PI), 1, p.swirl);
+    const orbit = 0.56 + 0.12 * (i % 3), spin = time * 9 + i * Math.PI * 0.4;
+    const whirl = angle => [mx + Math.cos(angle) * wide / 2 * orbit, my + Math.sin(angle) * high / 2 * orbit];
+    const [wx, wy] = whirl(spin);
+    const x = lerp(mx + across * wide * 0.36 + Math.sin(t * 11) * 1.5, wx, p.swirl);
+    const y = lerp(bottom - 4 - t * (high - 9), wy, p.swirl);
+    if (p.swirl > 0.02) {
+      ctx.beginPath();
+      for (let k = 0; k <= 8; k++) ctx.lineTo(...whirl(spin - k * 0.09));
+      ctx.lineWidth = size; ctx.lineCap = 'round'; ctx.strokeStyle = shade(slime, LIGHT, 0.4 * p.swirl ** 3, 0.7); ctx.stroke();
+    }
     ctx.beginPath(); ctx.arc(x, y, size, 0, 7);
-    ctx.fillStyle = `rgba(235, 253, 255, ${0.22 * fade})`; ctx.fill();
-    ctx.lineWidth = 0.9; ctx.strokeStyle = `rgba(240, 254, 255, ${0.8 * fade})`; ctx.stroke();
-  }
-
-  // A darker skin just inside the edge gives it thickness.
-  ctx.lineWidth = 9; ctx.strokeStyle = 'rgba(38, 138, 225, 0.24)'; ctx.stroke(path);
-
-  // The wet shine hugs the upper left of the body.
-  const shine = (from, to, inset, width) => {
-    ctx.beginPath();
-    for (let i = from; i <= to; i++) ctx.lineTo(lerp(body[i][0], mx, inset), lerp(body[i][1], (top + bottom) / 2, inset));
-    ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)'; ctx.stroke();
-  };
-  shine(43, 49, 0.24, 3.6); shine(40, 40.5, 0.24, 3);
-  ctx.restore();
-
-  ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.blobEdge; ctx.stroke(path);
+    ctx.fillStyle = shade(slime, LIGHT, 0.22 * fade, 0.8); ctx.fill();
+    ctx.lineWidth = 0.9; ctx.strokeStyle = shade(slime, LIGHT, 0.8 * fade, 0.85); ctx.stroke();
+  });
 }
 
 function drawBlob() {
@@ -961,7 +1035,7 @@ function drawMeal() {
   const p = player, left = p.bite / TUNE.biteTime;
   if (p.bite <= 0) return;
   ctx.save(); ctx.translate(p.x + p.mawX * 14 * left, p.y + p.mawY * 14 * left); ctx.rotate(left * 4);
-  trianglePath(ENEMY_R * 0.9 * left, 0); paintEnemy();
+  trianglePath(ENEMY_R * 0.9 * left, 0); paintEnemy(p.slime);
   ctx.restore();
 }
 
@@ -1020,13 +1094,13 @@ function drawWorld() {
     ctx.globalAlpha = 0.35 + 0.5 * w.t / TUNE.spawnWarning;
     ctx.rotate(-Math.PI / 2);
     trianglePath(ENEMY_R * (1.8 - 0.8 * w.t / TUNE.spawnWarning), 0);
-    ctx.setLineDash([5, 5]); ctx.lineWidth = 2; ctx.strokeStyle = COLORS.enemyEdge; ctx.stroke();
+    ctx.setLineDash([5, 5]); ctx.lineWidth = 2; ctx.strokeStyle = shade(w.slime, LIGHT); ctx.stroke();
     ctx.restore();
   }
 
   for (const e of enemies) {
     ctx.save(); ctx.translate(e.x, e.y); ctx.scale(e.dir, 1);
-    trianglePath(ENEMY_R, e.alert * 0.5); paintEnemy();
+    trianglePath(ENEMY_R, e.alert * 0.5); paintEnemy(e.slime);
     ctx.restore();
     if (e === target) {
       ctx.beginPath(); ctx.arc(e.x, e.y, 32, 0, 7);
@@ -1064,7 +1138,7 @@ function drawHud() {
   for (let i = 0; i < TUNE.health; i++) {
     ctx.beginPath(); ctx.arc(36 + i * 34, 36, 11, 0, 7);
     ctx.lineWidth = 2.5; ctx.strokeStyle = COLORS.blobEdge; ctx.stroke();
-    if (i < player.health) { ctx.fillStyle = COLORS.blob; ctx.fill(); }
+    if (i < player.health) { ctx.fillStyle = shade(player.slime, MAIN); ctx.fill(); }
   }
   text(String(eaten), W / 2, 38, 40);
   text(`Best ${best}`, W - 24, 36, 20, COLORS.dim, 'right');
