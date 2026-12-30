@@ -138,7 +138,7 @@ function loadShop() {
   nameMaxButton(); showAuto();
 }
 function saveShop() {
-  const run = slime.act === 'down' ? { goo: POCKET * perks.pocket, levels: {}, round: 1 } : { goo, levels, round: runRound };   // a lost run stays lost
+  const run = slime.act === 'down' && !slime.rested ? { goo: POCKET * perks.pocket, levels: {}, round: 1 } : { goo, levels, round: runRound };   // a lost run stays lost
   try { localStorage.setItem(`${SAVE_NAME}Run`, JSON.stringify({ ...run, pearls, spent, perks, bestRound, tested, auto, skipped: [...skipped] })); } catch {}
 }
 addEventListener('pagehide', saveShop);
@@ -194,9 +194,15 @@ function setAuto(on) { auto = on; showAuto(); saveShop(); }
 autoButton.title = 'Buys the cheapest ticked upgrade as soon as there is enough goo';
 autoButton.addEventListener('click', () => setAuto(!auto));
 
+// Over the arena, only there between two runs.
+const nextRun = document.getElementById('nextRun');
+function startNextRun() { if (mode === 'shop') mode = 'play'; }   // and then he gets up
+nextRun.addEventListener('click', startNextRun);
+
 // Runs every frame, but only touches the page when something changed.
 let shown = '';
 function drawShop() {
+  nextRun.hidden = mode !== 'shop';
   const state = JSON.stringify([goo, pearls, levels, perks, tested, TUNE]);
   if (state === shown) return;
   shown = state;
@@ -214,7 +220,7 @@ function drawShop() {
 // A button that asks once more before it does something big.
 function askTwice(button, name, question, act) {
   let sure = 0;
-  const ask = on => { clearTimeout(sure); sure = on ? setTimeout(ask, 3000, false) : 0; button.textContent = on ? question : name; };
+  const ask = on => { clearTimeout(sure); sure = on ? setTimeout(ask, 3000, false) : 0; button.textContent = on ? question() : name; };
   button.addEventListener('click', () => { const go = sure; ask(!go); if (go) act(); });
   ask(false);
 }
@@ -223,7 +229,7 @@ function startOver() {
   tested = null; nameMaxButton();
   reset(); saveShop();
 }
-askTwice(document.getElementById('wipe'), 'Start from zero', 'Sure? Click again', startOver);
+askTwice(document.getElementById('wipe'), 'Start from zero', () => 'Sure? Click again', startOver);
 
 // The menu can reset progress while this page is open in another tab, or kept by the browser
 // for the back button. It leaves a save without goo, and then this page starts over as well,
@@ -239,6 +245,7 @@ addEventListener('keydown', e => {
   if (e.target instanceof Element && e.target.closest('#panel')) return;   // moving a slider
   if (e.code === 'KeyB') setAuto(!auto);
   if (e.code === 'KeyP') showPage(!pearlPage);
+  if (e.code === 'Enter' && !e.target.closest?.('button, a')) startNextRun();
   const i = CODES.indexOf(e.code.replace('Numpad', 'Digit').replace('DigitSubtract', 'Minus'));
   if (pearlPage && PERKS[i]) buyPerk(PERKS[i]);
   if (!pearlPage && UPGRADES[i]) pick(UPGRADES[i]);

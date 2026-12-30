@@ -134,7 +134,7 @@ const EDGE = 34, ENEMY_R = 14, STEP = 1 / 120;  // EDGE: how close he gets to th
 const BOSS_SIZE = 3;                            // times a normal triangle
 const RUSH_MAX = 3;                             // a chain never gets more than this many times faster
 const COMBO_FULL = 10;                          // the combo bonus stops growing after this many
-const DOWN_TIME = 3.6;                          // how long he lies there after losing, with the run's score
+const DOWN_TIME = 2.2;                          // how long he lies there after losing, before the shop opens
 
 const COLORS = {
   floor: '#1a2030', speck: '#232b40', edge: '#39415a', shadow: 'rgba(5, 7, 12, 0.45)',
@@ -144,7 +144,7 @@ const COLORS = {
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 
-let mode = 'title';        // title | play | paused
+let mode = 'title';        // title | play | paused | shop (a run is over, and the next one waits for the button)
 let slime, foes, spits, trail, rings, wake, bits, numbers, spawnIn, freeze, jolt, totals;
 let round;   // { n, left, total, boss, t, cleared }: left still have to arrive, t runs since it began or was cleared
 
@@ -153,6 +153,7 @@ let round;   // { n, left, total, boss, t, cleared }: left still have to arrive,
 function reset() {
   if (!resuming) newRun();   // goo and upgrades only last one run
   resuming = false;
+  if (mode === 'shop') { mode = 'paused'; showPage(false); }
   applyUpgrades();
   slime = makeSlime(ROOM_W / 2, ROOM_H / 2, 1e4);
   Object.assign(slime, {
@@ -289,11 +290,18 @@ function hurtSlime(e, dx, dy) {
   sound('over');
 }
 
+// The run is over. Everything stops, and what he buys now is for the next run.
+function openShop() {
+  slime.rested = true; mode = 'shop';
+  newRun(); showPage(true); saveShop();
+}
+
 function getUp() {
   for (const e of foes) burst(e.x, e.feet - 12, shade(e.slime, MAIN), 5);
   const { x, feet, slime: color } = slime;
   const { sides, squash } = slime;
-  reset();
+  resuming = true;   // openShop already made the new run
+  reset(); showPage(false);
   Object.assign(slime, { x, feet, y: feet - BLOB_R, slime: color, oldSlime: color, sides, squash, squashV: -9 });
   sound('wake');
 }
@@ -486,7 +494,7 @@ function updatePlayer(dt) {
   if (p.act === 'down') {
     p.rest = 0.42; p.gazeX = p.gazeY = 0;
     p.mx *= Math.exp(-6 * dt); p.my *= Math.exp(-6 * dt); p.height *= Math.exp(-20 * dt);
-    if (p.t >= DOWN_TIME) { getUp(); return; }
+    if (p.t >= DOWN_TIME) { if (p.rested) getUp(); else openShop(); return; }
   } else {
     totals.time += dt;
     if (!p.grapple) {
@@ -728,7 +736,6 @@ function drawBanner() {
     say(big, W / 2, 170, 54 + 14 * (1 - clamp(t * 6, 0, 1)), COLORS.text, 800);
     if (small) say(small, W / 2, 222, 26, COLORS.tongue, 600);
     if (down || pay) { const y = small ? 264 : 226; say(`+${pay}`, W / 2 + 14, y, 32, COLORS.pearl, 800); drawPearl(W / 2 - 14 - ctx.measureText(`+${pay}`).width / 2, y, 1.1); }
-    if (down && !pearlPage && PERKS.some(canBuyPerk)) say('You can buy something in the pearl shop: P', W / 2, 306, 22, COLORS.text, 600);
   }
   ctx.globalAlpha = 1;
 }
@@ -754,6 +761,15 @@ function drawHud() {
   if (muted) text('Sound off (M)', W - 24, 690, 18, COLORS.dim, 'right');
   if (mode === 'play') return;
   ctx.fillStyle = 'rgba(8, 10, 16, 0.72)'; ctx.fillRect(0, 0, W, H);
+  if (mode === 'shop') {   // the button is in the middle, see shop.js
+    text(`Down in round ${round.n}`, W / 2, 150, 64);
+    text(`${clock(totals.time)}      Best combo ${totals.combo}      Eaten ${totals.eaten}      Popped ${totals.popped}`, W / 2, 212, 24, COLORS.dim, 'center', 400);
+    const pay = `+${count(totals.pearls)} ${totals.pearls === 1 ? 'pearl' : 'pearls'}`;
+    text(pay, W / 2 + 14, 258, 32, COLORS.pearl, 'center', 800);
+    drawPearl(W / 2 - 14 - ctx.measureText(pay).width / 2, 258, 1.1);
+    if (PERKS.some(canBuyPerk)) text('You can buy something in the pearl shop below.', W / 2, 462, 24, COLORS.tongue, 'center', 400);
+    return;
+  }
   const title = mode === 'title';
   text(title ? 'Blob Swarm' : 'Paused', W / 2, 200, 64);
   const lines = title ? ['Triangles swarm in, tougher every round. He moves, spits and grapples by himself, and eats whole lines at once.',

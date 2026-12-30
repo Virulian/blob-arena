@@ -3,6 +3,11 @@
         font: 14px/1.3 "Segoe UI", system-ui, sans-serif; user-select: none; }
 #shop button { font: inherit; color: inherit; background: #1f2638; border: 2px solid #39415a; border-radius: 8px; cursor: pointer; }
 #shop :focus-visible { outline: 2px solid #ffd9a0; outline-offset: 2px; }
+#nextRun { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 0.55em 1.3em; background: #ffe27a; color: #0b0d12;
+           border: 3px solid #fff6cf; border-radius: 10px; font: 700 clamp(13px, 2.4cqi, 20px) "Segoe UI", system-ui, sans-serif; white-space: nowrap; cursor: pointer; }
+#nextRun:hover { background: #fff0b0; }
+#nextRun[hidden] { display: none; }
+#nextRun:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
 /* Both pages lie on top of each other, so switching never changes the size of the shop. */
 #pages { flex: 1; display: grid; min-width: 0; }
 .cards { grid-area: 1 / 1; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; align-content: start; }

@@ -128,7 +128,7 @@ function setMuted(on) {
 
 // Follows the game every frame: volume, pausing and the dizzy warble.
 function updateSound(a) {
-  const paused = mode !== 'play', now = a.ac.currentTime;
+  const paused = mode !== 'play' && mode !== 'shop', now = a.ac.currentTime;
   if (paused !== a.paused) { a.paused = paused; if (paused) a.ac.suspend(); else a.ac.resume(); }
   a.out.gain.setTargetAtTime(muted || unfocused ? 0 : loudness(), now, 0.02);
   a.voices.daze.gain.setTargetAtTime(0.07 * clamp(slime.dizzy / 0.3, 0, 1), now, 0.03);

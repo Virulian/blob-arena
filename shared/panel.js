@@ -113,11 +113,11 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyH' && mode !== 'play') { menu.click(); return; }
   if (e.code === 'KeyM') setMuted(!muted);
   if (e.code === 'KeyR') { reset(); mode = 'play'; }
-  if (e.code === 'Space' || e.code === 'Escape') mode = mode === 'play' ? 'paused' : 'play';
+  if (e.code === 'Space' || (e.code === 'Escape' && mode !== 'shop')) mode = mode === 'play' ? 'paused' : 'play';
 });
 addEventListener('pointerdown', e => {
   wakeAudio();
-  if (e.button === 0 && !inPanel(e) && e.target !== menu && mode !== 'play') mode = 'play';
+  if (e.button === 0 && !inPanel(e) && e.target !== menu && mode !== 'play' && mode !== 'shop') mode = 'play';
 });
 
 function resize() {
@@ -135,7 +135,8 @@ const CATCH_UP = 120;   // seconds, the most to play at once after being held
 function advance(now) {
   if (mode === 'play') bank += clamp((now - last) / 1000, 0, CATCH_UP) * TUNE.gameSpeed;
   last = Math.max(last, now);
-  for (; bank >= STEP; bank -= STEP) update(STEP);
+  for (; mode === 'play' && bank >= STEP; bank -= STEP) update(STEP);
+  if (mode !== 'play') bank = 0;   // a run that ended leaves nothing to catch up on
 }
 
 // In another window or tab the fight goes on without sound. Browsers don't draw a hidden page

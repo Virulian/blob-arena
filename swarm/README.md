@@ -4,7 +4,7 @@ An early top-down auto-battler starring the slime from Blob Arena. Triangles swa
 
 The triangles come in rounds, each bigger and tougher than the last, with a boss every fifth round. He bites pieces off a boss until it is small enough to eat.
 
-A pop earns 1 goo and a meal earns 3. Goo buys upgrades in the shop under the arena. Both last one run: when he goes down, the next run starts from round 1. Leaving the page is fine, the run goes on from the start of the same round.
+A pop earns 1 goo and a meal earns 3. Goo buys upgrades in the shop under the arena. Both last one run. When he goes down the pearl shop opens, and the next run starts from round 1 when you press the button. Leaving the page is fine, the run goes on from the start of the same round.
 
 Clearing a round pays pearls: round 7 pays 7, and a boss round pays double. Pearls are kept forever, and so is what they buy in the pearl shop: a stronger start, and four more upgrades for the goo shop. A refund gives them all back and starts a new run.
 
@@ -14,6 +14,7 @@ Open `index.html` in a browser.
 - Pearl shop: P
 - Auto-buy: B, or the button in the shop. It gets the cheapest upgrade with a tick as soon as there is enough goo
 - Pause: Space
+- Start the next run: click the button, or press Space or Enter
 - New run: R
 - Sound on or off: M
 - Show or hide the sliders: T. Click a group's name to open or close it

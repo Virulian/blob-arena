@@ -8,7 +8,7 @@ const BELLY = 25, SOUR = 0.25, POCKET = 60;   // what one level of the first thr
 const PERKS = [
   { id: 'belly', name: 'Big belly', about: 'More health in every run', price: 30, max: 5, what: 'Health', show: level => `+${BELLY * level}` },
   { id: 'sour', name: 'Sour spit', about: 'More spit damage in every run', price: 30, max: 5, what: 'Spit', show: level => `+${percent(SOUR * level)}` },
-  { id: 'pocket', name: 'Goo pocket', about: 'Goo at the start of every run, from the next one on', price: 30, max: 5, what: 'Goo', show: level => `+${POCKET * level}` },
+  { id: 'pocket', name: 'Goo pocket', about: 'Goo at the start of every new run', price: 30, max: 5, what: 'Goo', show: level => `+${POCKET * level}` },
   { id: 'wide', price: 50, max: 1 },     // these four unlock the upgrade with the same id
   { id: 'trail', price: 80, max: 1 },
   { id: 'combo', price: 120, max: 1 },
@@ -28,6 +28,7 @@ function buyPerk(k) {
   const price = perkPrice(k);
   pearls -= price; spent += price;
   withMoreHealth(() => { perks[k.id]++; });
+  if (k.id === 'pocket' && mode === 'shop') goo += POCKET;   // the next run is already waiting
   sound('buy');
   saveShop();
 }
@@ -35,7 +36,8 @@ function buyPerk(k) {
 function refund() {
   pearls += spent;
   clearPerks();
-  reset(); saveShop();
+  if (mode === 'shop') newRun(); else reset();
+  saveShop();
 }
 function clearPerks() { spent = 0; for (const k of PERKS) perks[k.id] = 0; }
 
@@ -52,7 +54,7 @@ function buildPerks() {
     document.getElementById('perks').append(k.card);
   }
   document.getElementById('pearlShop').addEventListener('click', () => showPage(!pearlPage));
-  askTwice(document.getElementById('refund'), 'Refund all', 'Sure? New run', refund);
+  askTwice(document.getElementById('refund'), 'Refund all', () => (mode === 'shop' ? 'Sure? Click again' : 'Sure? New run'), refund);
 }
 
 function showPage(on) {
