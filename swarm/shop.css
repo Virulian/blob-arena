@@ -10,12 +10,23 @@
 #pearls { font-size: 14px; color: #a7b0cc; white-space: nowrap; }
 #pearls b { color: #f4f8ff; font-size: 17px; font-variant-numeric: tabular-nums; }
 #pearls i { display: inline-block; width: 13px; height: 13px; margin: 0 6px -1px 2px; border-radius: 50%; background: #f4f8ff; }
-#shop #wipe { padding: 4px 6px; font-size: 12px; color: #a7b0cc; border-width: 1px; white-space: nowrap; }
+#shop #wipe, #shop #auto { padding: 4px 6px; font-size: 12px; color: #a7b0cc; border-width: 1px; white-space: nowrap; }
+#shop #auto { color: #eef2ff; font-weight: 700; }
+#shop #auto[aria-pressed="true"] { background: #ffe27a; border-color: #ffe27a; color: #0b0d12; }
+#shop #auto:hover, #shop #wipe:hover { border-color: #eef2ff; }
 .drop { width: 9px; height: 12px; margin-right: 4px; fill: #ffe27a; }
 #goo .drop { margin: 0; }
 /* What he can afford is bright with a light border; the rest is dimmed with a bar that fills up. */
 #shop .upgrade { position: relative; display: flex; flex-direction: column; gap: 1px; padding: 5px 8px 9px;
                  overflow: hidden; text-align: left; white-space: nowrap; cursor: default; }
+/* The ticks only show while auto-buy is on. */
+.slot { position: relative; display: grid; min-width: 0; }
+#shop .tick { display: none; position: absolute; top: 0; right: 0; width: 28px; height: 28px; padding: 0; background: none; border: 0; }
+#shop.auto .tick { display: grid; place-items: center; }
+.tick::before { content: ''; box-sizing: border-box; width: 16px; height: 16px; border: 2px solid #a7b0cc; border-radius: 4px; background: #0b0d12;
+                font: 800 13px/12px "Segoe UI", system-ui, sans-serif; color: #0b0d12; text-align: center; }
+.tick[aria-checked="true"]::before { content: '\2713'; background: #ffe27a; border-color: #ffe27a; }
+.tick:hover::before { border-color: #fff; }
 .upgrade > span { opacity: 0.6; }
 .upgrade.ready > span { opacity: 1; }
 #shop .upgrade.ready { background: #2f3a55; border-color: #ffe27a; cursor: pointer; }
@@ -27,10 +38,17 @@
 .upgrade .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; }
 .upgrade .bar i { display: block; height: 100%; background: #ffe27a; }
 /* Two rows of six, one row of twelve on a very wide screen, and fewer to a row when narrow. */
-@container (min-width: 1680px) { #upgrades { grid-template-columns: repeat(12, minmax(0, 1fr)); } }
-@container (max-width: 860px) { #upgrades { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@container (max-width: 620px) {
+/* Makes room for the ticks where the cards are small. */
+@container (max-width: 1080px) { #shop.auto .upgrade .name { font-size: 12px; line-height: 18px; } }
+@container (min-width: 1880px) {
+  #shop.auto .upgrade .name { font-size: 12px; line-height: 18px; }
+  #upgrades { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  #purse { display: grid; grid-template-columns: auto auto; align-items: center; gap: 4px 12px; width: auto; }
+}
+@container (max-width: 930px) { #upgrades { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@container (max-width: 700px) {
   #shop { flex-direction: column; }
-  #purse { flex-direction: row; width: auto; }
+  #purse { flex-flow: row wrap; gap: 8px; width: auto; }
   #upgrades { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+@container (max-width: 410px) { #upgrades { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

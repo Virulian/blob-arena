@@ -104,6 +104,22 @@ maxButton.addEventListener('click', () => {
   nameMaxButton(); saveShop();
 });
 
+// Auto-buy: gets the cheapest ticked upgrade as soon as there is goo for it. With only one
+// ticked it saves up for that. The switch and the ticks are kept for every run.
+let auto = false, autoIn = 0;
+const skipped = new Set();   // ids without a tick
+
+function autoBuy(dt) {
+  autoIn -= dt;
+  if (!auto || autoIn > 0 || slime.act === 'down') return;
+  const wanted = UPGRADES.filter(u => !skipped.has(u.id) && levels[u.id] < u.max);
+  if (!wanted.length) return;
+  const u = wanted.reduce((a, b) => (priceOf(b) < priceOf(a) ? b : a));
+  if (!buy(u)) return;
+  autoIn = 0.4;   // one at a time, so you can see what he gets
+  number(`${u.name} ${levels[u.id]}`, slime.x, slime.y - 58, 20, COLORS.text);
+}
+
 function loadShop() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(`${SAVE_NAME}Run`)) || {}; } catch {}
@@ -114,11 +130,13 @@ function loadShop() {
   if (saved.tested) tested = { ...runOf(saved.tested), levels: levelsOf(saved.tested.levels) };
   resuming = true;
   Object.assign(levels, tested ? maxLevels() : levelsOf(saved.levels));
-  nameMaxButton();
+  auto = saved.auto === true;
+  for (const u of UPGRADES) if (Array.isArray(saved.skipped) && saved.skipped.includes(u.id)) skipped.add(u.id);
+  nameMaxButton(); showAuto();
 }
 function saveShop() {
   const run = slime.act === 'down' ? { goo: 0, levels: {}, round: 1 } : { goo, levels, round: runRound };   // a lost run stays lost
-  try { localStorage.setItem(`${SAVE_NAME}Run`, JSON.stringify({ ...run, pearls, bestRound, tested })); } catch {}
+  try { localStorage.setItem(`${SAVE_NAME}Run`, JSON.stringify({ ...run, pearls, bestRound, tested, auto, skipped: [...skipped] })); } catch {}
 }
 addEventListener('pagehide', saveShop);
 setInterval(saveShop, 5000);
@@ -128,16 +146,33 @@ setInterval(saveShop, 5000);
 const shop = document.getElementById('shop');
 const DROP = '<svg class="drop" viewBox="0 0 12 16" aria-hidden="true"><path d="M6 0C8 5 12 7 12 11A6 5 0 0 1 0 11C0 7 4 5 6 0Z"/></svg>';
 
-shop.innerHTML = `<div id="purse"><div id="goo" title="Goo to spend in this run">${DROP}<b></b></div><div id="pearls" title="Pearls, kept forever"><i></i><b></b> pearls</div><button id="wipe"></button></div><div id="upgrades"></div>`;
+shop.innerHTML = `<div id="purse"><div id="goo" title="Goo to spend in this run">${DROP}<b></b></div><div id="pearls" title="Pearls, kept forever"><i></i><b></b> pearls</div><button id="auto"></button><button id="wipe"></button></div><div id="upgrades"></div>`;
 for (const [i, u] of UPGRADES.entries()) {
   const card = document.createElement('button');
   card.className = 'upgrade'; card.title = u.about;
   card.innerHTML = `<span class="name"><kbd>${KEYS[i]}</kbd> ${u.name}</span><span class="change"></span>
     <span class="cost"></span><span class="bar"><i></i></span>`;
   card.addEventListener('click', () => buy(u));
-  document.getElementById('upgrades').append(card);
+  u.tick = document.createElement('button');
+  u.tick.className = 'tick'; u.tick.setAttribute('role', 'checkbox');
+  u.tick.setAttribute('aria-label', `Auto-buy ${u.name}`); u.tick.title = 'Whether auto-buy may get this one';
+  u.tick.addEventListener('click', () => { if (!skipped.delete(u.id)) skipped.add(u.id); showAuto(); saveShop(); });
+  const slot = document.createElement('div');
+  slot.className = 'slot'; slot.append(card, u.tick);
+  document.getElementById('upgrades').append(slot);
   u.card = card;
 }
+
+const autoButton = document.getElementById('auto');
+function showAuto() {
+  autoButton.textContent = `Auto-buy: ${auto ? 'on' : 'off'} (B)`;
+  autoButton.setAttribute('aria-pressed', auto);
+  shop.classList.toggle('auto', auto);
+  for (const u of UPGRADES) u.tick.setAttribute('aria-checked', !skipped.has(u.id));
+}
+function setAuto(on) { auto = on; showAuto(); saveShop(); }
+autoButton.title = 'Buys the cheapest ticked upgrade as soon as there is enough goo';
+autoButton.addEventListener('click', () => setAuto(!auto));
 
 // Runs every frame, but only touches the page when something changed.
 let shown = '';
@@ -173,6 +208,7 @@ wipe.addEventListener('click', () => {
 addEventListener('keydown', e => {
   if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target instanceof Element && e.target.closest('#panel')) return;   // moving a slider
+  if (e.code === 'KeyB') setAuto(!auto);
   const u = UPGRADES[CODES.indexOf(e.code.replace('Numpad', 'Digit').replace('DigitSubtract', 'Minus'))];
   if (u) buy(u);
 });

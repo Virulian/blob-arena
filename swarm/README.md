@@ -11,6 +11,7 @@ Clearing a round pays pearls: round 7 pays 7, and a boss round pays double. Pear
 Open `index.html` in a browser.
 
 - Buy an upgrade: click it, or press the key on its card
+- Auto-buy: B, or the button in the shop. It gets the cheapest upgrade with a tick as soon as there is enough goo
 - Pause: Space
 - New run: R
 - Sound on or off: M

@@ -546,6 +546,7 @@ function update(dt) {
   updateFoes(dt);
   updateSpits(dt);
   updateRound(dt);
+  autoBuy(dt);
   updateSlime(slime, dt);
   for (const t of trail) t.life -= dt / (2.5 + 5 * now.trailSlow);
   for (const w of wake) w.life -= dt / 0.22;
@@ -755,7 +756,7 @@ function drawHud() {
   const lines = title ? ['Triangles swarm in, tougher every round. He moves, spits and grapples by himself, and eats whole lines at once.',
     'Spend goo in the shop below: click, or press the key on the card. Goo and upgrades last until he goes down.',
     'Every round he clears pays pearls, more for later rounds. Those are yours to keep.',
-    'Pause: Space      New run: R      Sound on or off: M      Show or hide the sliders: T'] : [];
+    'Auto-buy: B      Pause: Space      New run: R      Sound on or off: M      Show or hide the sliders: T'] : [];
   lines.forEach((line, i) => text(line, W / 2, 290 + i * 36, 24, COLORS.dim, 'center', 400));
   text(`Click or press Space to ${title ? 'start' : 'continue'}`, W / 2, 312 + lines.length * 36, 26, COLORS.tongue);
 }
