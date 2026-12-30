@@ -99,7 +99,6 @@ addEventListener('pointerdown', e => {
   wakeAudio();
   if (e.button === 0 && !inPanel(e) && e.target !== menu && mode !== 'play') mode = 'play';
 });
-addEventListener('blur', () => { if (mode === 'play') mode = 'paused'; });
 
 function resize() {
   const scale = Math.min(stage.clientWidth / W, stage.clientHeight / H), dpr = devicePixelRatio || 1;
@@ -109,11 +108,31 @@ function resize() {
 addEventListener('resize', resize);
 new ResizeObserver(resize).observe(stage);   // also when a shop below it grows or shrinks
 
-let last = performance.now(), bank = 0;
-function frame(now) {
-  if (mode === 'play') bank += Math.min((now - last) / 1000, 0.1) * TUNE.gameSpeed;
-  last = now;
+let last = performance.now(), bank = 0, held = false;   // held: the browser stopped drawing the page
+const CATCH_UP = 120;   // seconds, the most to play at once after being held
+
+// Plays the time since the last call.
+function advance(now) {
+  if (mode === 'play') bank += clamp((now - last) / 1000, 0, CATCH_UP) * TUNE.gameSpeed;
+  last = Math.max(last, now);
   for (; bank >= STEP; bank -= STEP) update(STEP);
+}
+
+// In another window or tab the fight goes on without sound. Browsers don't draw a hidden page
+// and only wake it now and then (at first every second, later about once a minute), so each
+// time it wakes it plays everything it missed.
+function setUnfocused(on) { unfocused = on; if (audio) updateSound(audio); }
+addEventListener('blur', () => setUnfocused(true));
+addEventListener('focus', () => setUnfocused(false));
+setInterval(() => {
+  if (performance.now() - last < 500) return;   // still being drawn
+  held = true; setUnfocused(true);
+  advance(performance.now());
+}, 1000);
+
+function frame(now) {
+  advance(now);
+  if (held) { held = false; setUnfocused(!document.hasFocus()); }
   if (audio) updateSound(audio);
   menu.hidden = mode === 'play';
   draw();

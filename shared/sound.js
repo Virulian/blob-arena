@@ -105,8 +105,10 @@ const SOUNDS = {
   ko(a) { tone(a, 'triangle', 620, 180, 0.22, 0.25); hiss(a, 2200, 600, 1.5, 0.08, 0.4); },
 };
 
+let unfocused = false;   // silent while you're in another window or tab
+
 function sound(name, ...args) {
-  if (!audio || muted || audio.ac.state !== 'running') return;
+  if (!audio || muted || unfocused || audio.ac.state !== 'running') return;
   const now = audio.ac.currentTime;
   if (now - (audio.lastPlayed[name] ?? -1) < 0.05) return;   // never the same one twice at once
   audio.lastPlayed[name] = now;
@@ -122,7 +124,7 @@ function setMuted(on) {
 function updateSound(a) {
   const paused = mode !== 'play', now = a.ac.currentTime;
   if (paused !== a.paused) { a.paused = paused; if (paused) a.ac.suspend(); else a.ac.resume(); }
-  a.out.gain.setTargetAtTime(muted ? 0 : loudness(), now, 0.02);
+  a.out.gain.setTargetAtTime(muted || unfocused ? 0 : loudness(), now, 0.02);
   a.voices.daze.gain.setTargetAtTime(0.07 * clamp(slime.dizzy / 0.3, 0, 1), now, 0.03);
   a.voices.daze.pitch.setTargetAtTime(560 + 130 * Math.sin(slime.age * 12), now, 0.03);
 }
