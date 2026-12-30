@@ -6,6 +6,7 @@ Play it at https://blob.sexyiceberg.com (needs a mouse and keyboard).
 
 - Move: A / D or the arrow keys
 - Jump: tap Space for a small hop, press longer for a full jump, press again in the air to double jump
+- Wall jump: hit either side of the arena in the air to stick for a moment, then jump off it. This gives the double jump back
 - Grapple: hold the mouse button to slow time and aim, let go to eat the ringed triangle
 - Cancel a grapple: jump
 - Drop through a platform: S or Down

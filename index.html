@@ -71,6 +71,10 @@ const TUNE = {
   airJumps: 1,             // extra jumps before landing (0 turns the double jump off)
   airJumpScale: 0.75,      // air jump height as a share of a ground jump
   airJumpSnap: 1,          // how fully an air jump turns to the held direction (0 = not at all)
+  wallJumpScale: 0.75,     // wall jump height as a share of a ground jump (0 turns it off)
+  wallJumpPush: 450,       // sideways speed away from the wall
+  wallStickTime: 0.25,     // how long the blob sticks to a side wall it hits in the air
+  wallSlideSpeed: 120,     // how fast it slides down after that
   grappleRange: 480,
   grappleAimHelp: 45,      // how close the aim must pass to an enemy to lock on
   grappleHookSpeed: 6000,
@@ -143,7 +147,10 @@ function reset() {
   player = {
     x: W / 2, y: 640 - BLOB_R, vx: 0, vy: 0,
     ground: PLATFORMS[0], coyote: 0, dropFrom: null,
-    jump: null, buffer: 0, airJumps: TUNE.airJumps, safe: 0, health: TUNE.health,
+    jump: null, buffer: 0, airJumps: TUNE.airJumps,
+    wall: 0, wallTime: 0,    // last side wall touched (-1 left, 1 right), and how long that still counts
+    cling: 0, stuck: 0,      // side wall it is holding on to (0 = none), and for how long
+    safe: 0, health: TUNE.health,
     flung: false,            // carrying speed from a grapple, until landing
     // Flattening against each side: amount, its speed, and how firmly it is held there.
     sides: Object.fromEntries(Object.keys(SIDES).map(k => [k, { flat: 0, v: 0, hold: 0, touching: false, was: false }])),
@@ -290,6 +297,27 @@ function aboutToLand(p, seconds) {
     && feet <= plat.y + 0.5 && plat.y - feet <= reach);
 }
 
+// True if the blob will reach a side wall within this many seconds, without steering away.
+function aboutToHitWall(p, dir, seconds) {
+  const x = p.x + p.vx * seconds;
+  return Math.sign(p.vx) !== -dir && (x <= BLOB_R || x >= W - BLOB_R);
+}
+
+// Rising along the wall doesn't use up any sticking time, so it starts at the top.
+function hitWall(p, side) {
+  if (p.cling !== side) { p.cling = side; p.stuck = 0; }
+}
+
+// Up and away from the wall. Like a fling, the push carries on unless steered against.
+function wallJump(p) {
+  if (p.vy > -jumpSpeed(TUNE.wallJumpScale)) startJump(p, TUNE.wallJumpScale);
+  p.buffer = 0; p.wallTime = 0; p.cling = 0;
+  p.vx = -p.wall * TUNE.wallJumpPush;
+  p.flung = true;
+  p.airJumps = TUNE.airJumps;   // a wall jump gives the double jump back
+  burst(p.x + p.wall * BLOB_R, p.y, COLORS.blobEdge, 7);
+}
+
 // The blob leaves the ground at full-jump speed. Letting go early makes it slow down
 // harder on the way up, just enough to peak at the height that press length earned.
 function endJumpEarly(p) {
@@ -315,6 +343,10 @@ function updatePlayer(dt) {
   p.buffer = input.jumpPressed ? TUNE.jumpBuffer : Math.max(0, p.buffer - realDt);
   if (input.jumpPressed && grapple && !aboutToEat(p)) cancelGrapple();
   input.jumpPressed = false;
+
+  const side = p.x < BLOB_R + 2 ? -1 : p.x > W - BLOB_R - 2 ? 1 : 0;
+  if (side) { p.wall = side; p.wallTime = 0.1; } else p.wallTime = Math.max(0, p.wallTime - dt);
+  if (p.ground || side !== p.cling || TUNE.wallJumpScale === 0) p.cling = 0;
 
   if (isHovering()) {
     // Glide to a stop in midair, with no gravity or steering.
@@ -348,11 +380,17 @@ function updatePlayer(dt) {
 
   p.coyote = p.ground ? 0.1 : Math.max(0, p.coyote - dt);
   if (p.ground) p.airJumps = TUNE.airJumps;
+  if (dir === -p.cling) p.cling = 0;   // steering away lets go of the wall
+  const canWallJump = TUNE.wallJumpScale > 0;
   if (p.buffer > 0 && p.coyote > 0) {
     startJump(p, 1);
+  } else if (p.buffer > 0 && !p.cling && aboutToLand(p, TUNE.jumpBuffer * timeScale - 2 * dt)) {
+    // Save it for the ground jump.
+  } else if (p.buffer > 0 && canWallJump && p.wallTime > 0) {
+    wallJump(p);
   } else if (p.buffer > 0 && p.airJumps > 0
-      && p.vy > -jumpSpeed(TUNE.airJumpScale)                     // never slow a faster fling
-      && !aboutToLand(p, TUNE.jumpBuffer * timeScale - 2 * dt)) { // save it for the ground jump
+      && p.vy > -jumpSpeed(TUNE.airJumpScale)   // never slow a faster fling
+      && !(canWallJump && aboutToHitWall(p, dir, p.buffer * timeScale - 2 * dt))) {   // save it for the wall
     p.airJumps--;
     startJump(p, TUNE.airJumpScale);
     // Turn toward the held direction, but never slow a fling already going that way.
@@ -375,6 +413,12 @@ function updatePlayer(dt) {
   if (p.jump) {
     p.vy = Math.min(p.vy + p.jump.gravity * dt, 0);
     if (p.vy === 0) p.jump = null;
+  } else if (p.cling && p.vy >= 0) {
+    // On the wall: any fall stops quickly, then after a moment the blob slides down.
+    p.stuck += dt;
+    if (p.stuck < TUNE.wallStickTime) p.vy *= Math.exp(-40 * dt);
+    else p.vy += (TUNE.wallSlideSpeed - p.vy) * (1 - Math.exp(-12 * dt));
+    touch(p, p.cling < 0 ? 'left' : 'right', 0);
   } else {
     p.vy = Math.min(p.vy + TUNE.gravity * dt, 1400);
   }
@@ -387,8 +431,8 @@ function movePlayer(p, dt) {
   p.x += p.vx * dt;
   p.y += p.vy * dt;
 
-  if (p.x < BLOB_R) { touch(p, 'left', -p.vx); p.x = BLOB_R; p.vx = 0; }
-  if (p.x > W - BLOB_R) { touch(p, 'right', p.vx); p.x = W - BLOB_R; p.vx = 0; }
+  if (p.x < BLOB_R) { touch(p, 'left', -p.vx); hitWall(p, -1); p.x = BLOB_R; p.vx = 0; }
+  if (p.x > W - BLOB_R) { touch(p, 'right', p.vx); hitWall(p, 1); p.x = W - BLOB_R; p.vx = 0; }
   if (p.y < BLOB_R) { touch(p, 'up', -p.vy); p.y = BLOB_R; p.vy = Math.max(0, p.vy); }
 
   p.ground = null;
@@ -723,8 +767,8 @@ function drawHud() {
 function drawPanel(title, lines, prompt) {
   ctx.fillStyle = 'rgba(8, 10, 16, 0.78)'; ctx.fillRect(0, 0, W, H);
   text(title, W / 2, 210, 64);
-  lines.forEach((line, i) => text(line, W / 2, 300 + i * 38, 24, COLORS.dim, 'center', 400));
-  text(prompt, W / 2, 340 + lines.length * 38, 26, COLORS.tongue);
+  lines.forEach((line, i) => text(line, W / 2, 290 + i * 34, 24, COLORS.dim, 'center', 400));
+  text(prompt, W / 2, 322 + lines.length * 34, 26, COLORS.tongue);
 }
 
 function draw() {
@@ -734,6 +778,7 @@ function draw() {
   if (mode === 'title') drawPanel('Blob Arena', [
     'Move: A / D or the arrow keys',
     'Jump: tap Space for a small hop, press longer for a full jump, again in the air to double jump',
+    'Wall jump: jump while touching either side of the arena',
     'Grapple: hold the mouse button to slow time and aim, let go to eat the ringed triangle',
     'Cancel a grapple: jump',
     'Drop through a platform: S or Down',
@@ -764,6 +809,10 @@ const SLIDERS = {
     ['airJumps', 'Air jumps (0 = off)', 0, 3, 1, plain],
     ['airJumpScale', 'Air jump height', 0.3, 1.5, 0.05, percent],
     ['airJumpSnap', 'Air jump turn', 0, 1, 0.05, percent],
+    ['wallJumpScale', 'Wall jump (0 = off)', 0, 1.5, 0.05, percent],
+    ['wallJumpPush', 'Wall jump push', 100, 1200, 10, speed],
+    ['wallStickTime', 'Wall stick time', 0, 1.5, 0.05, seconds],
+    ['wallSlideSpeed', 'Wall slide speed', 0, 1400, 20, speed],
     ['gravity', 'Gravity (low = floaty)', 600, 5000, 50, plain],
   ],
   'Aiming': [
