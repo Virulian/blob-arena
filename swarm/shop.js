@@ -218,11 +218,21 @@ function askTwice(button, name, question, act) {
   button.addEventListener('click', () => { const go = sure; ask(!go); if (go) act(); });
   ask(false);
 }
-askTwice(document.getElementById('wipe'), 'Start from zero', 'Sure? Click again', () => {
+function startOver() {
   pearls = 0; bestRound = 1; clearPerks();
   tested = null; nameMaxButton();
   reset(); saveShop();
-});
+}
+askTwice(document.getElementById('wipe'), 'Start from zero', 'Sure? Click again', startOver);
+
+// The menu can reset progress while this page is open in another tab, or kept by the browser
+// for the back button. It leaves a save without goo, and then this page starts over as well,
+// so it doesn't save the old progress again.
+function checkReset(saved) {
+  try { if (JSON.parse(saved)?.goo === undefined) startOver(); } catch {}
+}
+addEventListener('storage', e => { if (e.key === `${SAVE_NAME}Run`) checkReset(e.newValue); });
+addEventListener('pageshow', e => { if (e.persisted) try { checkReset(localStorage.getItem(`${SAVE_NAME}Run`)); } catch {} });
 
 addEventListener('keydown', e => {
   if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;

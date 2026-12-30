@@ -1,6 +1,6 @@
 # Blob demos
 
-Small browser game prototypes starring the same slime. `index.html` is the menu.
+Small browser game prototypes starring the same slime. `index.html` is the menu, which can also reset the progress saved in the browser.
 
 Play them at https://blob.sexyiceberg.com
 

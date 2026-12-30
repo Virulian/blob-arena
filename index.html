@@ -19,17 +19,37 @@
   .card.picked { border-color: #e4f9ff; transform: translateY(-6px); outline: none; }
   /* Taller than the gap under the cards, so the top of a hop is never cut off. */
   #floor { display: block; position: relative; width: 100%; height: 280px; margin-top: -110px; flex: none; pointer-events: none; }
+  button { padding: 8px 14px; font: inherit; font-size: 15px; color: inherit; background: #1f2638; border: 2px solid #39415a; border-radius: 8px; cursor: pointer; }
+  button:hover:enabled { border-color: #eef2ff; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  :focus-visible { outline: 2px solid #ffd9a0; outline-offset: 2px; }
+  #reset { align-self: flex-end; margin: 14px 16px 0; }
+  dialog { box-sizing: border-box; width: 460px; max-width: calc(100% - 32px); padding: 22px 26px; color: inherit; background: #1f2638; border: 3px solid #39415a; border-radius: 14px; }
+  dialog::backdrop { background: rgb(8 10 16 / 0.7); }
+  dialog h2 { margin: 0 0 8px; font-size: 26px; }
+  dialog p, dialog ul { margin: 0 0 14px; }
+  dialog ul { padding-left: 22px; }
+  dialog form { display: flex; justify-content: flex-end; gap: 10px; }
+  #sure { color: #0b0d12; background: #ffe27a; border-color: #ffe27a; font-weight: 700; }
   @media (prefers-reduced-motion: reduce) { .card { transition: none; } }
 </style>
 </head>
 <body>
+<button id="reset">Reset progress</button>
 <main>
   <h1>Blob Demos</h1>
   <p class="hint">Click a demo, or choose with the arrow keys and press Enter.</p>
   <nav id="cards" aria-label="Demos"></nav>
 </main>
 <canvas id="floor" aria-hidden="true"></canvas>
-<script src="shared/slime.js?v=8"></script>
+<dialog id="ask" aria-labelledby="askTitle">
+  <h2 id="askTitle">Reset progress?</h2>
+  <p>This clears, for good:</p>
+  <ul id="losing"></ul>
+  <p>Your slider, sound and auto-buy settings stay as they are.</p>
+  <form method="dialog"><button autofocus>Cancel</button><button id="sure">Reset</button></form>
+</dialog>
+<script src="shared/slime.js?v=9"></script>
 <script>
 'use strict';
 
@@ -196,11 +216,55 @@ function draw(t) {
   drawSlime(slime);
 }
 
+// --- Reset progress --------------------------------------------------------
+
+const resetButton = document.getElementById('reset'), ask = document.getElementById('ask');
+
+function readSwarm() {
+  try { return JSON.parse(localStorage.getItem('blobSwarmRun')) || {}; } catch { return {}; }
+}
+
+// What there is to lose, a line for each demo.
+function progress() {
+  const lines = [], saved = readSwarm(), s = saved.tested || saved;   // `tested`: the real progress while he tests with Max upgrades
+  const some = levels => Object.values(levels || {}).some(Boolean);
+  if (s.goo || s.pearls || s.spent || s.round > 1 || s.bestRound > 1 || some(s.levels)) {
+    const pearls = (s.pearls || 0).toLocaleString('en-US');
+    lines.push(`Blob Swarm: the current run, ${pearls} ${s.pearls === 1 ? 'pearl' : 'pearls'}${some(s.perks) ? ', everything from the pearl shop' : ''} and your best round (${s.bestRound || 1})`);
+  }
+  let best = 0;
+  try { best = Number(localStorage.getItem('blobArenaBest')) || 0; } catch {}
+  if (best) lines.push(`Blob Arena: your best score (${best.toLocaleString('en-US')})`);
+  return lines;
+}
+
+function showReset() {
+  resetButton.disabled = !progress().length;
+  resetButton.title = resetButton.disabled ? 'There is no progress to reset yet' : '';
+}
+
+function resetProgress() {
+  const { auto, skipped } = readSwarm();
+  try {
+    localStorage.removeItem('blobArenaBest');
+    localStorage.setItem('blobSwarmRun', JSON.stringify({ auto, skipped }));   // without goo: an open Blob Swarm starts over too
+  } catch {}
+  showReset();
+}
+
+resetButton.addEventListener('click', () => {
+  document.getElementById('losing').replaceChildren(...progress().map(text => Object.assign(document.createElement('li'), { textContent: text })));
+  ask.showModal();
+});
+document.getElementById('sure').addEventListener('click', resetProgress);   // the form closes the question
+addEventListener('pageshow', showReset);   // also when coming back from a demo
+addEventListener('storage', showReset);
+
 // --- Input and main loop ---------------------------------------------------
 
 addEventListener('pointermove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 addEventListener('keydown', e => {
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || ask.open || e.target === resetButton) return;
   const move = { ArrowRight: 1, ArrowDown: 1, KeyD: 1, ArrowLeft: -1, ArrowUp: -1, KeyA: -1 }[e.code];
   if (move) {
     e.preventDefault();
