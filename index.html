@@ -73,7 +73,7 @@ const TUNE = {
   airJumpSnap: 1,          // how fully an air jump turns to the held direction (0 = not at all)
   grappleRange: 480,
   grappleAimHelp: 45,      // how close the aim must pass to an enemy to lock on
-  grappleHookSpeed: 2600,
+  grappleHookSpeed: 6000,
   grappleHover: 0.35,      // from letting go until the flight starts (never before the tongue lands)
   pullAccel: 6000,         // how hard the tongue pulls, in px/s per second
   pullMinStart: 720,       // least speed toward the enemy when the pull begins
@@ -615,20 +615,25 @@ function drawBlob() {
   ctx.globalAlpha = 1;
 }
 
-// Range circle, plus a solid line to a locked target or a faint dotted one if there is none.
+// Range circle, plus a trail of dots: big and bright up to a locked target's ring, small
+// and faint if there is none. Pale dots, so it never looks like the solid, warm tongue.
 function drawAim(target) {
-  ctx.lineWidth = 2; ctx.strokeStyle = COLORS.tongue;
-  ctx.globalAlpha = 0.3;
+  ctx.strokeStyle = COLORS.blobEdge;
+  ctx.globalAlpha = 0.25; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(player.x, player.y, TUNE.grappleRange, 0, 7); ctx.stroke();
-  let end = target;
-  if (target) { ctx.globalAlpha = 0.9; ctx.lineWidth = 4; }
-  else {
-    const d = dist(mouse, player) || 1, reach = Math.min(d, TUNE.grappleRange) / d;
-    end = { x: lerp(player.x, mouse.x, reach), y: lerp(player.y, mouse.y, reach) };
-    ctx.globalAlpha = 0.5; ctx.setLineDash([4, 10]);
+  const to = target || mouse, d = dist(to, player) || 1;
+  const dx = (to.x - player.x) / d, dy = (to.y - player.y) / d;
+  const from = BLOB_R + 14, until = target ? d - 38 : Math.min(d, TUNE.grappleRange);
+  if (until > from) {
+    ctx.globalAlpha = target ? 1 : 0.45; ctx.lineWidth = target ? 6 : 3.5;
+    ctx.lineCap = 'round'; ctx.setLineDash([0, 18]);
+    ctx.beginPath();
+    ctx.moveTo(player.x + dx * from, player.y + dy * from);
+    ctx.lineTo(player.x + dx * until, player.y + dy * until);
+    ctx.stroke();
+    ctx.lineCap = 'butt'; ctx.setLineDash([]);
   }
-  ctx.beginPath(); ctx.moveTo(player.x, player.y); ctx.lineTo(end.x, end.y); ctx.stroke();
-  ctx.setLineDash([]); ctx.globalAlpha = 1;
+  ctx.globalAlpha = 1;
 }
 
 function drawWorld() {
