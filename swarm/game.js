@@ -48,6 +48,7 @@ const TUNE = {
   bossBite: 0.1,           // a grapple bites off this much of its health, until it's small enough to eat
   // Pearls, kept forever: round 7 pays 7 times this, and a boss round twice that
   pearlPay: 1,
+  pearlPrices: 1,          // 0 makes the whole pearl shop free (what it sells is in pearls.js)
   // Goo, the money of a run (upgrades and their prices are in shop.js)
   gooPop: 1,
   gooEat: 3,
@@ -107,6 +108,7 @@ const SLIDERS = {
     ['roundDamage', 'Damage growth per round', 0, 0.5, 0.01, percent],
     ['roundBreak', 'Break between rounds', 0, 10, 0.5, seconds],
     ['pearlPay', 'Pearls, times the round', 0, 10, 1, plain],
+    ['pearlPrices', 'Pearl prices (0 = free)', 0, 3, 0.1, percent],
   ],
   'Boss': [
     ['bossEvery', 'Every so many rounds (0 = never)', 0, 10, 1, plain],
@@ -726,6 +728,7 @@ function drawBanner() {
     say(big, W / 2, 170, 54 + 14 * (1 - clamp(t * 6, 0, 1)), COLORS.text, 800);
     if (small) say(small, W / 2, 222, 26, COLORS.tongue, 600);
     if (down || pay) { const y = small ? 264 : 226; say(`+${pay}`, W / 2 + 14, y, 32, COLORS.pearl, 800); drawPearl(W / 2 - 14 - ctx.measureText(`+${pay}`).width / 2, y, 1.1); }
+    if (down && !pearlPage && PERKS.some(canBuyPerk)) say('You can buy something in the pearl shop: P', W / 2, 306, 22, COLORS.text, 600);
   }
   ctx.globalAlpha = 1;
 }
@@ -755,7 +758,7 @@ function drawHud() {
   text(title ? 'Blob Swarm' : 'Paused', W / 2, 200, 64);
   const lines = title ? ['Triangles swarm in, tougher every round. He moves, spits and grapples by himself, and eats whole lines at once.',
     'Spend goo in the shop below: click, or press the key on the card. Goo and upgrades last until he goes down.',
-    'Every round he clears pays pearls, more for later rounds. Those are yours to keep.',
+    'Every round he clears pays pearls, more for later rounds. Those buy lasting upgrades in the pearl shop: P',
     'Auto-buy: B      Pause: Space      New run: R      Sound on or off: M      Show or hide the sliders: T'] : [];
   lines.forEach((line, i) => text(line, W / 2, 290 + i * 36, 24, COLORS.dim, 'center', 400));
   text(`Click or press Space to ${title ? 'start' : 'continue'}`, W / 2, 312 + lines.length * 36, 26, COLORS.tongue);

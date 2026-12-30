@@ -6,11 +6,12 @@ The triangles come in rounds, each bigger and tougher than the last, with a boss
 
 A pop earns 1 goo and a meal earns 3. Goo buys upgrades in the shop under the arena. Both last one run: when he goes down, the next run starts from round 1. Leaving the page is fine, the run goes on from the start of the same round.
 
-Clearing a round pays pearls: round 7 pays 7, and a boss round pays double. Pearls are kept forever. There is nothing to spend them on yet.
+Clearing a round pays pearls: round 7 pays 7, and a boss round pays double. Pearls are kept forever, and so is what they buy in the pearl shop: a stronger start, and four more upgrades for the goo shop. A refund gives them all back and starts a new run.
 
 Open `index.html` in a browser.
 
 - Buy an upgrade: click it, or press the key on its card
+- Pearl shop: P
 - Auto-buy: B, or the button in the shop. It gets the cheapest upgrade with a tick as soon as there is enough goo
 - Pause: Space
 - New run: R
@@ -18,4 +19,4 @@ Open `index.html` in a browser.
 - Show or hide the sliders: T. Click a group's name to open or close it
 - Try every upgrade at its highest level: Max upgrades, above the sliders. The same button puts your run and pearls back
 
-The fight is `game.js`, with its numbers in `TUNE` at the top. The upgrades and the shop are `shop.js`. The slime, the sounds and the slider panel are in `../shared`.
+The fight is `game.js`, with its numbers in `TUNE` at the top. The upgrades and the shop are `shop.js`, and the pearl shop is `pearls.js`. The slime, the sounds and the slider panel are in `../shared`.
