@@ -188,6 +188,7 @@ function reset() {
     bite: 0,                           // seconds the mouth stays open after eating
     dent: 0, dentV: 0,                 // springy: how far the middle has caved in after a heavy landing
     lump: 0,                           // lopsided while rolling down a wall, so the turning shows
+    spin: 1,                           // which way it last rolled: 1 clockwise, -1 counterclockwise
     swirl: 0,                          // how much the bubbles are whirling around, 0 to 1
     slime: SLIMES[0], oldSlime: SLIMES[0],   // its color, and the one that is washing over
     wash: 1,                           // how far the new color has spread from the mouth, 0 to 1
@@ -275,7 +276,7 @@ function updateFace(p, dt) {
   let x = 0, y = 0;
   p.dizzy = Math.max(0, p.dizzy - dt);
   if (p.asleep) y = 0.35;
-  else if (p.dizzy > 0) { x = 0.3 * Math.sin(time * 7); y = 0.25 * Math.cos(time * 7); }
+  else if (p.dizzy > 0) { x = 0.3 * Math.cos(time * 7); y = 0.25 * Math.sin(time * 7) * p.spin; }
   else if (isHovering()) { x = p.coilX; y = p.coilY; }
   else if (input.aiming || (p.ground && Math.abs(p.vx) < 30)) {
     const d = dist(mouse, p) || 1;
@@ -296,9 +297,12 @@ function updateFace(p, dt) {
   p.wash = Math.min(p.wash + dt / 0.35, 1);
 
   // Capped, because a faster spin only looks like flicker.
-  if (rolling) p.roll -= p.cling * Math.min(p.vy / BLOB_R, 22) * dt;
+  const turn = 2 * Math.PI;
+  if (rolling) { p.spin = -p.cling; p.roll += p.spin * Math.min(p.vy / BLOB_R, 22) * dt; }
   else {
-    p.roll -= Math.round(p.roll / (2 * Math.PI)) * 2 * Math.PI;   // upright again, the short way round
+    // Upright again: the short way round, or onward in the same direction if dizzy.
+    if (p.dizzy > 0) p.roll = (p.roll % turn - p.spin * turn) % turn;
+    else p.roll -= Math.round(p.roll / turn) * turn;
     p.roll *= Math.exp(-14 * dt);
   }
 }
@@ -893,12 +897,14 @@ function fillGel(p, slime, { left, right, top, bottom, mx, my, wide, high }) {
   depth.addColorStop(1, shade(slime.map((c, i) => i < MAIN ? lerp(slime[MAIN + i], slime[DEEP + i], 0.5) : c), LIGHT, Math.min(a * 1.2, 1)));
   ctx.fillStyle = depth; ctx.fillRect(left, top, wide, high);
 
-  // The liquid level tips against the lean, ripples with the body and swills when dizzy.
-  const tip = p.lean * 0.7 + 0.35 * p.swirl * Math.sin(time * 9);
+  // The liquid level tips against the lean and ripples with the body. When dizzy, waves
+  // run across it the way everything else is turning.
   ctx.beginPath(); ctx.moveTo(left, bottom);
   for (let i = 0; i <= 16; i++) {
     const x = lerp(left, right, i / 16);
-    ctx.lineTo(x, top + high * 0.52 + (x - mx) * tip + Math.sin(i * 0.8 + time * 4) * (1 + p.ripple * 25));
+    ctx.lineTo(x, top + high * 0.52 + (x - mx) * p.lean * 0.7
+      + Math.sin(i * 0.8 + time * 4) * (1 + p.ripple * 25) * (1 - p.swirl)
+      + Math.sin(i * 0.8 - time * 9 * p.spin) * 2.5 * p.swirl);
   }
   ctx.lineTo(right, bottom); ctx.closePath();
   ctx.fillStyle = shade(slime, DEEP, 0.28 * a); ctx.fill();
@@ -911,14 +917,14 @@ function fillGel(p, slime, { left, right, top, bottom, mx, my, wide, high }) {
   // Bubbles drift up and fade. When dizzy they whirl around the middle instead, with tails.
   BUBBLES.forEach(([across, size, rise, start], i) => {
     const t = (time * rise + start) % 1, fade = lerp(Math.sin(t * Math.PI), 1, p.swirl);
-    const orbit = 0.56 + 0.12 * (i % 3), spin = time * 9 + i * Math.PI * 0.4;
+    const orbit = 0.56 + 0.12 * (i % 3), spin = time * 9 * p.spin + i * Math.PI * 0.4;
     const whirl = angle => [mx + Math.cos(angle) * wide / 2 * orbit, my + Math.sin(angle) * high / 2 * orbit];
     const [wx, wy] = whirl(spin);
     const x = lerp(mx + across * wide * 0.36 + Math.sin(t * 11) * 1.5, wx, p.swirl);
     const y = lerp(bottom - 4 - t * (high - 9), wy, p.swirl);
     if (p.swirl > 0.02) {
       ctx.beginPath();
-      for (let k = 0; k <= 8; k++) ctx.lineTo(...whirl(spin - k * 0.09));
+      for (let k = 0; k <= 8; k++) ctx.lineTo(...whirl(spin - k * 0.09 * p.spin));
       ctx.lineWidth = size; ctx.lineCap = 'round'; ctx.strokeStyle = shade(slime, LIGHT, 0.4 * p.swirl ** 3, 0.7); ctx.stroke();
     }
     ctx.beginPath(); ctx.arc(x, y, size, 0, 7);
@@ -956,14 +962,14 @@ function drawBlob() {
     return mix(windUp(p, rx * wide + tilt(ry), ry * tall), [jx + side * 6.5, jy]);
   }), points, eyeTilt, mix(middle, onJaw(13, 7)));
   if (p.dizzy > 0) {
-    // Spinning spirals, which shrink back into normal eyes at the end.
+    // Spinning spirals with their tails trailing, which shrink back into normal eyes at the end.
     const apart = Math.hypot(eyes[0][0] - eyes[1][0], eyes[0][1] - eyes[1][1]);
     const size = lerp(4.5, Math.min(7, apart / 2 - 0.5), clamp(p.dizzy / 0.2, 0, 1));
     ctx.lineWidth = 1.7; ctx.lineCap = 'round'; ctx.strokeStyle = COLORS.ink;
     for (const [x, y] of eyes) {
       ctx.beginPath();
       for (let i = 0; i <= 40; i++) {
-        const a = i / 40 * Math.PI * 4.5 + time * 12, d = size * i / 40;
+        const a = (time * 12 - i / 40 * Math.PI * 4.5) * p.spin, d = size * i / 40;
         ctx.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d);
       }
       ctx.stroke();
