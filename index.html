@@ -96,6 +96,7 @@ const TUNE = {
   biteTime: 0.13,          // how long before and after a bite the jaws are open (0 = no jaws)
   snoozeAfter: 5,          // seconds without any input until it falls asleep
   wakeHop: 30,             // height of the startled hop when it wakes up
+  volume: 0.6,             // how loud the sound effects are (0 = silent)
   health: 3,
   hurtSafeTime: 1.2,
   enemySpeed: 85,
@@ -226,6 +227,7 @@ function touch(p, side, speed) {
   if (!s.was && !s.touching) {
     s.v += clamp(speed / 70, 0, 18) * TUNE.hitFlatten;
     p.ripple += speed / 6000;
+    if (speed > 60) sound('splat', clamp(speed / 1400, 0, 1));
   }
   s.touching = true;
 }
@@ -388,6 +390,143 @@ function blobShape(p) {
   return { points, shift, wide, tall, tilt };
 }
 
+// --- Sound: every effect is made here from tones and noise, with no files ---
+
+let audio = null;          // made on the first key or click, because browsers require one
+let muted = false;
+try { muted = localStorage.getItem('blobArenaMuted') === 'yes'; } catch {}
+
+function makeAudio(ac) {
+  const out = ac.createGain(), limit = ac.createDynamicsCompressor(), muffle = ac.createBiquadFilter();
+  muffle.type = 'lowpass'; muffle.frequency.value = 18000;
+  limit.threshold.value = -10; limit.knee.value = 6; limit.ratio.value = 12; limit.attack.value = 0.001;
+  muffle.connect(limit); limit.connect(out); out.connect(ac.destination);
+  const noise = ac.createBuffer(1, ac.sampleRate, ac.sampleRate), data = noise.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const a = { ac, out, muffle, noise, voices: {}, lastPlayed: {}, paused: false };
+
+  // Sounds that run all the time, silent until updateSound turns them up.
+  const voice = (name, source, pitch, last) => {
+    const gain = ac.createGain();
+    gain.gain.value = 0; last.connect(gain); gain.connect(muffle); source.start();
+    a.voices[name] = { gain: gain.gain, pitch };
+  };
+  for (const [name, q] of [['wind', 0.8], ['slide', 2.5]]) {
+    const source = ac.createBufferSource(), band = ac.createBiquadFilter();
+    source.buffer = noise; source.loop = true;
+    band.type = 'bandpass'; band.Q.value = q; source.connect(band);
+    voice(name, source, band.frequency, band);
+  }
+  for (const [name, type] of [['daze', 'sine'], ['slow', 'triangle']]) {
+    const source = ac.createOscillator();
+    source.type = type;
+    voice(name, source, source.frequency, source);
+  }
+  return a;
+}
+
+const loudness = () => 1.3 * TUNE.volume ** 2;
+
+function wakeAudio() {
+  try {
+    if (!audio) audio = makeAudio(new AudioContext());
+    else if (audio.ac.state === 'suspended' && !audio.paused) audio.ac.resume();
+  } catch {}   // no sound on this device, so the game plays silently
+}
+
+function fadeInOut(a, vol, t, time) {
+  const gain = a.ac.createGain();
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.008, time / 4));
+  gain.gain.exponentialRampToValueAtTime(vol * 0.06, t + time);
+  gain.gain.linearRampToValueAtTime(0, t + time + 0.015);   // no click at the end
+  gain.connect(a.muffle);
+  return gain;
+}
+
+// A note that slides from one pitch to another while it fades.
+function tone(a, type, from, to, time, vol, delay = 0) {
+  const t = a.ac.currentTime + delay, osc = a.ac.createOscillator();
+  osc.type = type;
+  osc.frequency.setValueAtTime(from, t); osc.frequency.exponentialRampToValueAtTime(to, t + time);
+  osc.connect(fadeInOut(a, vol, t, time)); osc.start(t); osc.stop(t + time + 0.02);
+}
+
+// A burst of noise around a sliding pitch. Higher focus sounds more like a note.
+function hiss(a, from, to, focus, time, vol, delay = 0) {
+  const t = a.ac.currentTime + delay, source = a.ac.createBufferSource(), band = a.ac.createBiquadFilter();
+  source.buffer = a.noise; source.loop = true;
+  band.type = 'bandpass'; band.Q.value = focus;
+  band.frequency.setValueAtTime(from, t); band.frequency.exponentialRampToValueAtTime(to, t + time);
+  source.connect(band); band.connect(fadeInOut(a, vol, t, time));
+  source.start(t, Math.random()); source.stop(t + time + 0.02);
+}
+
+const SOUNDS = {
+  jump(a, pitch) {
+    tone(a, 'sine', 190 * pitch, 460 * pitch, 0.14, 0.24);
+    tone(a, 'sine', 380 * pitch, 900 * pitch, 0.07, 0.06);
+  },
+  // Hitting a surface: a soft pat when gentle, a big wet slap when hard.
+  splat(a, hard) {
+    tone(a, 'triangle', lerp(210, 170, hard), lerp(120, 60, hard), lerp(0.08, 0.24, hard), lerp(0.05, 0.6, hard ** 1.5));
+    hiss(a, lerp(700, 1500, hard), 260, 1.2, lerp(0.06, 0.26, hard), lerp(0.06, 0.8, hard ** 1.5));
+    if (hard > 0.7) tone(a, 'sine', 130, 330, 0.2, 0.25, 0.16);   // and he springs back
+  },
+  tongue(a) { hiss(a, 900, 3800, 2.5, 0.1, 0.6); tone(a, 'sine', 420, 1100, 0.08, 0.15); },
+  latch(a) {
+    tone(a, 'sine', 950, 420, 0.06, 0.4);
+    tone(a, 'triangle', 130, 300, clamp(TUNE.grappleHover, 0.05, 0.4), 0.22, 0.03);   // winding up
+  },
+  // Crunch, crunch, gulp, then a note that belongs to the color.
+  eat(a, color) {
+    hiss(a, 2400, 700, 1.5, 0.05, 0.9); hiss(a, 1700, 450, 1.5, 0.07, 0.9, 0.07);
+    tone(a, 'triangle', 200, 90, 0.09, 0.4);
+    tone(a, 'sine', 300, 120, 0.09, 0.4, 0.14); tone(a, 'sine', 130, 380, 0.09, 0.35, 0.22);
+    const note = 523 * 2 ** ([0, 2, 4, 7, 9, 12][color] / 12);
+    tone(a, 'sine', note, note, 0.4, 0.22, 0.16); tone(a, 'sine', note * 2, note * 2, 0.25, 0.08, 0.16);
+  },
+  drop(a) { tone(a, 'sine', 430, 190, 0.12, 0.3); },
+  hurt(a) { tone(a, 'square', 330, 95, 0.24, 0.16); hiss(a, 1300, 300, 1, 0.18, 0.5); },
+  over(a) { [392, 330, 262, 196].forEach((f, i) => tone(a, 'triangle', f, f * 0.94, i < 3 ? 0.2 : 0.6, 0.35, 0.2 + i * 0.19)); },
+  snore(a) { hiss(a, 260, 420, 5, 0.9, 0.3); tone(a, 'sine', 520, 300, 0.5, 0.04, 1.2); },
+  wake(a) { tone(a, 'sine', 480, 1150, 0.09, 0.3); tone(a, 'sine', 700, 1500, 0.1, 0.25, 0.09); },
+};
+
+function sound(name, ...args) {
+  if (!audio || muted || audio.ac.state !== 'running') return;
+  const now = audio.ac.currentTime;
+  if (now - (audio.lastPlayed[name] ?? -1) < 0.05) return;   // never the same one twice at once
+  audio.lastPlayed[name] = now;
+  SOUNDS[name](audio, ...args);
+}
+
+// Follows the game every frame: volume, pausing and the sounds that run all the time.
+function updateSound(a) {
+  const p = player, paused = mode === 'paused', now = a.ac.currentTime;
+  if (paused !== a.paused) { a.paused = paused; if (paused) a.ac.suspend(); else a.ac.resume(); }
+  const on = mode === 'play' && !muted;
+  const slow = on ? clamp((1 - timeScale) / (1 - TUNE.aimTimeScale || 1), 0, 1) : 0;
+  const set = (name, vol, pitch) => {
+    a.voices[name].gain.setTargetAtTime(on ? vol : 0, now, 0.03);
+    a.voices[name].pitch.setTargetAtTime(pitch, now, 0.03);
+  };
+  a.out.gain.setTargetAtTime(muted ? 0 : loudness(), now, 0.02);
+  a.muffle.frequency.setTargetAtTime(18000 * (900 / 18000) ** slow, now, 0.03);   // underwater in slow motion
+
+  const fast = p.ground || p.cling ? 0 : clamp((Math.hypot(p.vx, p.vy) - 700) / 1100, 0, 1);
+  set('wind', 0.3 * fast, 500 + 1100 * fast);
+  const slide = p.cling && !p.ground && p.vy > 15 ? clamp(p.vy / 700, 0, 1) : 0;
+  set('slide', slide * (0.45 + 0.25 * Math.sin(p.roll * 2)), 300 + 600 * slide);   // squelches as he rolls
+  set('daze', 0.09 * clamp(p.dizzy / 0.3, 0, 1), 560 + 130 * Math.sin(time * 12));
+  set('slow', 0.1 * slow, lerp(210, 105, slow));
+}
+
+function setMuted(on) {
+  muted = on;
+  try { localStorage.setItem('blobArenaMuted', on ? 'yes' : 'no'); } catch {}
+}
+
 // --- Player ----------------------------------------------------------------
 
 const isOver = (p, plat) => p.x > plat.x - 8 && p.x < plat.x + plat.w + 8;
@@ -424,6 +563,7 @@ function wallJump(p) {
   p.buffer = 0; p.wallTime = 0; p.cling = 0;
   p.vx = -p.wall * TUNE.wallJumpPush;
   p.flung = true;
+  sound('jump', 1.25);
   p.airJumps = TUNE.airJumps;   // a wall jump gives the double jump back
   burst(p.x + p.wall * BLOB_R, p.y, COLORS.blobEdge, 7);
 }
@@ -443,6 +583,7 @@ function endJumpEarly(p) {
 // Any input wakes it with a small hop. Control comes back when it lands.
 function wakeUp(p) {
   p.asleep = false; p.startled = true;
+  sound('wake');
   p.vx = 0; p.vy = -Math.sqrt(2 * TUNE.gravity * TUNE.wakeHop);
   p.ground = null; p.coyote = 0; p.buffer = 0;
   p.squashV = -9;
@@ -456,8 +597,10 @@ function updateSnooze(p, dt) {
     if (p.asleep) wakeUp(p);
     p.idle = 0;
   } else {
+    const breaths = () => Math.floor((p.idle - TUNE.snoozeAfter) / Math.PI), before = breaths();
     p.idle += dt;
     p.asleep = p.idle >= TUNE.snoozeAfter;
+    if (p.asleep && breaths() > before) sound('snore');
   }
 }
 
@@ -522,7 +665,7 @@ function updatePlayer(dt) {
   if (dir === -p.cling) p.cling = 0;   // steering away lets go of the wall
   const canWallJump = TUNE.wallJumpScale > 0;
   if (p.buffer > 0 && p.coyote > 0) {
-    startJump(p, 1);
+    startJump(p, 1); sound('jump', 1);
   } else if (p.buffer > 0 && !p.cling && aboutToLand(p, TUNE.jumpBuffer * timeScale - 2 * dt)) {
     // Save it for the ground jump.
   } else if (p.buffer > 0 && canWallJump && p.wallTime > 0) {
@@ -531,7 +674,7 @@ function updatePlayer(dt) {
       && p.vy > -jumpSpeed(TUNE.airJumpScale)   // never slow a faster fling
       && !(canWallJump && aboutToHitWall(p, dir, p.buffer * timeScale - 2 * dt))) {   // save it for the wall
     p.airJumps--;
-    startJump(p, TUNE.airJumpScale);
+    startJump(p, TUNE.airJumpScale); sound('jump', 1.5);
     // Turn toward the held direction, but never slow a fling already going that way.
     if (dir !== 0 && dir * p.vx < speed && TUNE.airJumpSnap > 0) {
       p.vx = lerp(p.vx, dir * speed, TUNE.airJumpSnap);
@@ -546,6 +689,7 @@ function updatePlayer(dt) {
 
   if (input.drop && p.ground && !p.ground.floor) {
     p.dropFrom = p.ground; p.ground = null; p.coyote = 0; p.vy = 80;
+    sound('drop');
   }
   input.drop = false;
 
@@ -600,6 +744,7 @@ function movePlayer(p, dt) {
 function hurtPlayer(from) {
   const p = player;
   p.health--;
+  sound('hurt');
   p.safe = TUNE.hurtSafeTime;
   p.vx = Math.sign(p.x - from.x || 1) * 420;
   p.vy = -420;
@@ -609,6 +754,7 @@ function hurtPlayer(from) {
   burst(p.x, p.y, shade(p.slime, MAIN), 10);
   if (p.health <= 0) {
     mode = 'over';
+    sound('over');
     if (eaten > best) {
       best = eaten;
       try { localStorage.setItem('blobArenaBest', String(best)); } catch {}
@@ -641,6 +787,7 @@ function fireGrapple() {
   const p = player;
   grapple = { phase: 'out', x: p.x, y: p.y, target, t: 0, vx: p.vx, vy: p.vy };
   p.jump = null; p.tumbling = false;
+  sound('tongue');
 }
 
 // The tongue is out but the flight hasn't started yet.
@@ -657,6 +804,7 @@ function updateGrapple(dt) {
     const d = dist(g, e), move = TUNE.grappleHookSpeed * dt;
     if (d < ENEMY_R + move) {
       g.phase = 'hold'; e.caught = true;
+      sound('latch');
       g.x = e.x; g.y = e.y;
       // Pull to where the blob would sit in the enemy's place.
       g.to = { x: clamp(e.x, BLOB_R, W - BLOB_R), y: e.y + ENEMY_R - BLOB_R };
@@ -684,6 +832,7 @@ function cancelGrapple() {
   player.flung = grapple.phase === 'pull';
   player.safe = Math.max(player.safe, 0.3);
   grapple.target.caught = false;
+  sound('drop');
   grapple = null;
 }
 
@@ -710,6 +859,7 @@ function pullPlayer(dt) {
 
   // Arrived: eat it.
   enemies.splice(enemies.indexOf(e), 1);
+  sound('eat', SLIMES.indexOf(e.slime));
   p.oldSlime = p.slime; p.slime = e.slime; p.wash = 0;
   if (e.home) warn({ ...e.home, home: e.home, t: 0 });
   eaten++;
@@ -1168,9 +1318,10 @@ function draw() {
     'Grapple: hold the mouse button to slow time and aim, let go to eat the ringed triangle',
     'Cancel a grapple: jump',
     'Drop through a platform: S or Down',
-    'Practice mode: T',
+    'Practice mode: T      Sound on or off: M',
   ], 'Click or press Space to start');
-  if (mode === 'title' && changedKeys().length) text('Using your practice settings', W / 2, 680, 20, COLORS.text);
+  if (muted) text('Sound off (M)', W - 24, 690, 18, COLORS.dim, 'right');
+  if (mode === 'title' && changedKeys().some(k => k !== 'volume')) text('Using your practice settings', W / 2, 680, 20, COLORS.text);
   if (mode === 'paused') drawPanel('Paused', [], 'Click or press Space to continue');
   if (mode === 'over') drawPanel('Game over', [`Triangles eaten: ${eaten}`, `Best: ${best}`], 'Press R or click to play again');
 }
@@ -1182,6 +1333,9 @@ const seconds = v => `${v.toFixed(2)} s`, plain = v => String(v);
 
 // key, label, lowest, highest, step, how to show it
 const SLIDERS = {
+  'Sound (M = on or off)': [
+    ['volume', 'Volume', 0, 1, 0.05, percent],
+  ],
   'Movement': [
     ['moveSpeed', 'Top speed', 100, 800, 10, speed],
     ['groundAccel', 'Ground start/stop', 500, 8000, 100, plain],
@@ -1322,9 +1476,11 @@ function startOrResume() {
 const inPanel = e => e.target instanceof Element && panel.contains(e.target);
 
 addEventListener('keydown', e => {
+  wakeAudio();
   if (inPanel(e)) return;   // the keyboard is adjusting a slider
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   if (e.repeat) return;
+  if (e.code === 'KeyM') { setMuted(!muted); return; }
   if (e.code === 'KeyT') { setPractice(!practice); return; }
   if (mode !== 'play') {
     if (mode === 'over' ? e.code === 'KeyR' : e.code === 'Space') startOrResume();
@@ -1346,6 +1502,7 @@ function aim(e) {
 }
 addEventListener('pointermove', aim);
 addEventListener('pointerdown', e => {
+  wakeAudio();
   aim(e);
   if (e.button !== 0 || inPanel(e)) return;
   if (mode === 'play') {
@@ -1379,6 +1536,7 @@ function frame(now) {
     if (mode === 'play') { tick(STEP); if (mode === 'over') overAt = now; }
     else if (mode === 'title') updateFace(player, STEP);
   }
+  if (audio) updateSound(audio);
   draw();
   requestAnimationFrame(frame);
 }

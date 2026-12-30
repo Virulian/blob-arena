@@ -11,5 +11,6 @@ Play it at https://blob.sexyiceberg.com (needs a mouse and keyboard).
 - Cancel a grapple: jump
 - Drop through a platform: S or Down
 - Practice mode with live tuning sliders: T
+- Sound on or off: M (volume is a slider in practice mode)
 
 The whole game is `index.html`. The numbers that set how it feels are in the `TUNE` block near the top.
