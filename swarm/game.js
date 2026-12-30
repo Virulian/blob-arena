@@ -503,6 +503,13 @@ function text(str, x, y, size, color = COLORS.text, align = 'center', weight = 6
   ctx.fillStyle = color; ctx.fillText(str, x, y);
 }
 
+// A drop of goo, about 22 px tall at size 1.
+function drawDrop(x, y, size) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(size, size);
+  ctx.beginPath(); ctx.moveTo(0, -10); ctx.bezierCurveTo(2, -4, 7, -1, 7, 4); ctx.ellipse(0, 4, 7, 6, 0, 0, Math.PI); ctx.bezierCurveTo(-7, -1, -2, -4, 0, -10); ctx.closePath();
+  ctx.lineWidth = 3; ctx.strokeStyle = COLORS.bar; ctx.stroke(); ctx.fillStyle = COLORS.goo; ctx.fill(); ctx.restore();
+}
+
 function draw() {
   drawShop();
   const p = slime, scale = canvas.width / W;
@@ -542,11 +549,7 @@ function draw() {
     ctx.font = `800 ${n.size}px "Segoe UI", system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.strokeText(n.str, x, y);
     text(n.str, x, y, n.size, n.color, 'center', 800);
-    if (n.drop) {
-      ctx.save(); ctx.translate(x - ctx.measureText(n.str).width / 2 - 10, y); ctx.scale(n.size / 22, n.size / 22);
-      ctx.beginPath(); ctx.moveTo(0, -10); ctx.bezierCurveTo(2, -4, 7, -1, 7, 4); ctx.ellipse(0, 4, 7, 6, 0, 0, Math.PI); ctx.bezierCurveTo(-7, -1, -2, -4, 0, -10); ctx.closePath();
-      ctx.lineWidth = 3; ctx.stroke(); ctx.fill(); ctx.restore();
-    }
+    if (n.drop) drawDrop(x - ctx.measureText(n.str).width / 2 - 10, y, n.size / 22);
   }
   ctx.globalAlpha = 1;
   drawHud();
@@ -557,6 +560,8 @@ const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(
 function drawHud() {
   text(`Health ${Math.ceil(slime.health)} / ${now.health}`, 24, 36, 24, COLORS.text, 'left');
   text(clock(totals.time), W / 2, 36, 32);
+  drawDrop(36, 74, 1.5);
+  text(goo.toLocaleString('en-US'), 56, 75, 30, COLORS.goo, 'left', 800);
   text(`Eaten ${totals.eaten}     Popped ${totals.popped}${bestTime ? `     Longest ${clock(bestTime)}` : ''}`, W - 24, 36, 22, COLORS.dim, 'right');
   if (muted) text('Sound off (M)', W - 24, 690, 18, COLORS.dim, 'right');
   if (mode === 'play') return;

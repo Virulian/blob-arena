@@ -10,3 +10,5 @@ Play them at https://blob.sexyiceberg.com
 - [`shared`](shared): the slime, sounds and slider panel that the menu, Blob Battler and Blob Swarm use. Blob Arena has its own copy.
 
 To add a demo, put it in its own folder and add it to the `DEMOS` list in `index.html`.
+
+When a script or stylesheet changes, raise the `?v=` number on the links to it in the `index.html` files. Browsers keep files for 10 minutes, so without that a page can mix old and new ones.

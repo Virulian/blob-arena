@@ -107,6 +107,7 @@ function resize() {
   canvas.width = Math.round(W * scale * dpr); canvas.height = Math.round(H * scale * dpr);
 }
 addEventListener('resize', resize);
+new ResizeObserver(resize).observe(stage);   // also when a shop below it grows or shrinks
 
 let last = performance.now(), bank = 0;
 function frame(now) {
