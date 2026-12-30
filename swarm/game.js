@@ -37,6 +37,15 @@ const TUNE = {
   enemyHealth: 18,
   enemyDamage: 12,
   enemySpeed: 125,
+  // Their attack: lean back, stab, then recover. Touching him does nothing
+  jabReach: 46,
+  jabLean: 0.5,
+  jabRest: 0.8,
+  // Paper (how they look and hop, see paper.js)
+  enemyHop: 8,
+  enemyHopTime: 0.28,
+  enemyDroop: 1,           // how far their corners flop over as they soak up damage
+  enemyScraps: 7,          // when one bursts
   // Rounds: each has a set number of triangles, tougher every time. The numbers above are for round 1
   roundSize: 30,
   roundMore: 6,            // extra triangles each round
@@ -101,6 +110,17 @@ const SLIDERS = {
     ['enemyDamage', 'Damage', 0, 50, 1, plain],
     ['enemySpeed', 'Speed', 10, 250, 2, speed],
   ],
+  'Jab': [
+    ['jabReach', 'Reach', 10, 150, 2, px],
+    ['jabLean', 'Lean back first', 0.05, 1.5, 0.05, seconds],
+    ['jabRest', 'Rest after', 0, 3, 0.1, seconds],
+  ],
+  'Paper look': [
+    ['enemyHop', 'Hop height (0 = slide)', 0, 40, 1, px],
+    ['enemyHopTime', 'Hop length', 0.1, 0.8, 0.01, seconds],
+    ['enemyDroop', 'Droop when wet', 0, 2, 0.05, percent],
+    ['enemyScraps', 'Scraps from a pop', 0, 30, 1, plain],
+  ],
   'Rounds': [
     ['roundSize', 'Triangles in round 1', 1, 100, 1, plain],
     ['roundMore', 'More each round', 0, 30, 1, plain],
@@ -131,6 +151,7 @@ const SLIDERS = {
 const W = 1280, H = 720, ZOOM = 1.25;           // the canvas, and how much the world is magnified
 const ROOM_W = W / ZOOM, ROOM_H = H / ZOOM;     // so this much of the world fits on screen
 const EDGE = 34, ENEMY_R = 14, STEP = 1 / 120;  // EDGE: how close he gets to the sides
+const STAB_TIME = 0.1;                          // how long the stab itself takes
 const BOSS_SIZE = 3;                            // times a normal triangle
 const RUSH_MAX = 3;                             // a chain never gets more than this many times faster
 const COMBO_FULL = 10;                          // the combo bonus stops growing after this many
@@ -145,7 +166,7 @@ const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 
 let mode = 'title';        // title | play | paused | shop (a run is over, and the next one waits for the button)
-let slime, foes, spits, trail, rings, wake, bits, numbers, spawnIn, freeze, jolt, totals;
+let slime, foes, spits, trail, rings, wake, bits, scraps, wads, numbers, spawnIn, freeze, jolt, totals;
 let round;   // { n, left, total, boss, t, cleared }: left still have to arrive, t runs since it began or was cleared
 
 // The slime's place on the floor is (x, feet). His middle, slime.y, is above that by his
@@ -160,9 +181,9 @@ function reset() {
     health: now.health, feet: ROOM_H / 2, height: 0, mx: 0, my: 0,   // mx, my: speed along the floor
     hopT: 0, circling: 1, turnIn: 3,
     cool: 1, spitIn: 0.5, safe: 0,
-    act: null, t: 0, grapple: null,
+    act: null, t: 0, grapple: null, inside: drawWads,
   });
-  foes = []; spits = []; trail = []; rings = []; wake = []; bits = []; numbers = [];
+  foes = []; spits = []; trail = []; rings = []; wake = []; bits = []; scraps = []; wads = []; numbers = [];
   freeze = 0; jolt = 0;
   totals = { time: 0, eaten: 0, popped: 0, combo: 0, pearls: 0 };
   startRound(runRound);
@@ -212,8 +233,33 @@ function spawn(boss = false) {
     x, feet, pushX: 0, pushY: 0, angle: Math.atan2(slime.feet - feet, slime.x - x),
     boss, health, most: health, damage: Math.round(TUNE.enemyDamage * (1 + TUNE.roundDamage) ** grown * (boss ? 1.5 : 1)),
     slime: colors[Math.floor(Math.random() * colors.length)],
-    speed: boss ? 0.55 : 0.8 + Math.random() * 0.4, flank: Math.random() * 2 - 1, flash: 0, rest: 0, bob: Math.random() * 6, caught: false,
+    speed: boss ? 0.55 : 0.8 + Math.random() * 0.4, flank: Math.random() * 2 - 1, flash: 0, rest: 0, caught: false, ...makePaper(),
   });
+}
+
+// How far its point sticks out in a stab.
+const point = e => radius(e) * 1.3;
+const jabReach = e => TUNE.jabReach * (e.boss ? 1.2 : 1);
+const leanTime = e => TUNE.jabLean * (e.boss ? 1.5 : 1);
+
+// Where it aims: the way to where he'll be when it stabs, if he keeps going like this.
+function aimJab(e) {
+  const p = slime, wait = Math.max(leanTime(e) - (e.jab ?? 0), 0) + STAB_TIME / 2;
+  const x = clamp(p.x + p.mx * wait, EDGE, ROOM_W - EDGE) - e.x, y = clamp(p.feet + p.my * wait, EDGE, ROOM_H - EDGE) - e.feet;
+  return { angle: Math.atan2(y, x), d: Math.hypot(x, y) };
+}
+
+// Leans back while it aims, holds that aim for the last moment, then stabs straight ahead.
+function updateJab(e, dt) {
+  const p = slime, lean = leanTime(e), before = e.jab;
+  e.jab += dt;
+  if (e.jab < lean) return;
+  if (before < lean) sound('jab');
+  const step = jabReach(e) / STAB_TIME * dt, cos = Math.cos(e.angle), sin = Math.sin(e.angle);
+  e.x += cos * step; e.feet += sin * step;
+  const hit = p.safe <= 0 && !p.grapple && Math.hypot(e.x + cos * point(e) - p.x, e.feet + sin * point(e) - p.feet) < BLOB_R;
+  if (hit) hurtSlime(e, cos, sin);
+  if (hit || e.jab >= lean + STAB_TIME) { e.jab = null; e.bent = 1; e.rest = TUNE.jabRest; }
 }
 
 function updateFoes(dt) {
@@ -226,18 +272,25 @@ function updateFoes(dt) {
   }
   for (const e of foes) {
     e.flash = Math.max(0, e.flash - dt * 7);
-    if (e.caught) continue;
+    if (e.caught || down) e.jab = null;
+    if (e.caught) { updatePaper(e, dt, 0); continue; }
     const fade = Math.exp(-8 * dt);
     e.x += e.pushX * dt; e.feet += e.pushY * dt; e.pushX *= fade; e.pushY *= fade;
     e.rest = Math.max(0, e.rest - dt);
     const d = away(p, e) || 1, dx = (p.x - e.x) / d, dy = (p.feet - e.feet) / d;
     // From far off each heads for its own side of him, so they surround him instead of queueing up.
-    const turn = Math.atan2(dy, dx) + e.flank * clamp((d - 70) / 200, 0, 1) - e.angle;
-    e.angle += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-6 * dt));
+    const jabbing = e.jab !== null, aiming = !jabbing || e.jab < leanTime(e) * 0.7;
+    const turn = (jabbing ? aimJab(e).angle : Math.atan2(dy, dx) + e.flank * clamp((d - 70) / 200, 0, 1)) - e.angle;
+    if (aiming) e.angle += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-(jabbing ? 14 : 6) * dt));
+    if (jabbing) { updateJab(e, dt); updatePaper(e, dt, 0); continue; }
+    const pace = e.rest > 0 || down ? 0 : e.speed * (onTrail(e) ? 1 - now.trailSlow : 1);
+    const step = TUNE.enemySpeed * pace * stride(e) * dt;
+    updatePaper(e, dt, pace);
     if (e.rest > 0 || down) continue;
-    const step = TUNE.enemySpeed * e.speed * (onTrail(e) ? 1 - now.trailSlow : 1) * dt;
-    e.x += Math.cos(e.angle) * step; e.feet += Math.sin(e.angle) * step; e.bob += dt * 10;
-    if (d < BLOB_R + radius(e) - 8 && p.safe <= 0 && !p.grapple) hurtSlime(e, dx, dy);
+    e.x += Math.cos(e.angle) * step; e.feet += Math.sin(e.angle) * step;
+    if (p.grapple) continue;   // he's too fast to aim at
+    const most = BLOB_R + point(e) + jabReach(e) * 0.8;
+    if (d < most + 60 && aimJab(e).d < most) { e.jab = 0; sound('lean'); }
   }
   // Keep them from piling up on one spot.
   for (let i = 0; i < foes.length; i++) for (let k = i + 1; k < foes.length; k++) {
@@ -265,13 +318,15 @@ function push(e, dx, dy, distance) {
 
 function hurtFoe(e, damage, dx, dy, pay = TUNE.gooPop) {
   e.health -= damage; e.flash = 1;
+  soak(e, slime.slime);
   push(e, dx, dy, TUNE.spitPush);
   if (e.health > 0) { sound('hit'); return; }
   foes.splice(foes.indexOf(e), 1);
   totals.popped++;
   earn(e.boss ? TUNE.gooBoss : pay, e.x, e.feet - 34);
-  burst(e.x, e.feet - 12, shade(e.slime, MAIN), e.boss ? 40 : 10);
-  sound('ko');
+  tear(e, TUNE.enemyScraps * (e.boss ? 5 : 1), dx, dy);
+  burst(e.x, e.feet - 12, shade(slime.slime, MAIN), 4);
+  sound('rip');
 }
 
 // --- What the slime does ---------------------------------------------------
@@ -297,12 +352,12 @@ function openShop() {
 }
 
 function getUp() {
-  for (const e of foes) burst(e.x, e.feet - 12, shade(e.slime, MAIN), 5);
-  const { x, feet, slime: color } = slime;
+  const left = foes, { x, feet, slime: color } = slime;
   const { sides, squash } = slime;
   resuming = true;   // openShop already made the new run
   reset(); showPage(false);
   Object.assign(slime, { x, feet, y: feet - BLOB_R, slime: color, oldSlime: color, sides, squash, squashV: -9 });
+  for (const e of left) tear(e, 4);
   sound('wake');
 }
 
@@ -398,10 +453,12 @@ function updateGrapple(dt) {
   // The ones in between go down on the way.
   for (const o of foes.filter(o => o.caught && o !== e)) {
     const ahead = (o.x - p.x) * fx + (o.feet - p.feet) * fy;
+    if (!tooBig(o)) o.crush = clamp(1.3 - ahead / (g.speed * 0.09), 0, 1);
     if (ahead <= g.speed * dt + 8 + bulk(o)) chomp(o);
     else if (ahead < g.speed * 0.13) p.gape = true;
   }
   if (far < g.speed * 0.13 + bulk(e)) p.gape = true;
+  if (!tooBig(e)) e.crush = clamp(1.3 - far / (g.speed * 0.09), 0, 1);
 }
 
 // A boss with more health than one bite takes.
@@ -413,15 +470,15 @@ function chomp(e) {
   const mouthful = tooBig(e);
   g.combo++;
   if (mouthful) { e.health -= e.most * TUNE.bossBite; e.flash = 1; e.caught = false; e.rest = 0.7; }
-  else { foes.splice(foes.indexOf(e), 1); totals.eaten++; }
+  else { foes.splice(foes.indexOf(e), 1); totals.eaten++; swallowWad(e); }
   swallow(p, e.slime);
   const healed = clamp(now.mealHeal * worth, 0, now.health - p.health);
   p.health += healed; g.healed += healed;
   totals.combo = Math.max(totals.combo, g.combo);
   earn((e.boss && !mouthful ? TUNE.gooBoss : TUNE.gooEat) * worth, e.x + 26, e.feet - 44);
   freeze = TUNE.hitStop / 2 / g.pace; jolt = Math.max(jolt, 0.5);
-  burst(e.x, e.feet - 14, shade(e.slime, MAIN), e.boss ? 24 : 10);
-  sound('eat', SLIMES.indexOf(e.slime), g.link);
+  tear(e, Math.ceil(TUNE.enemyScraps * (e.boss ? 2 : 0.5)));
+  sound('eatPaper', SLIMES.indexOf(e.slime), g.link);
 }
 
 // The end of the line: eats what is left on the tongue, shoves the rest away and slides on.
@@ -440,7 +497,7 @@ function land(dx, dy) {
   for (const o of foes.slice()) {
     const d = away(o, p) || 1, ox = (o.x - p.x) / d, oy = (o.feet - p.feet) / d;
     if (d >= TUNE.shoveRange) continue;
-    push(o, ox, oy, (TUNE.shoveRange - d) * 0.8 + 10); o.rest = 0.25;
+    push(o, ox, oy, (TUNE.shoveRange - d) * 0.8 + 10); o.rest = 0.25; o.jab = null;
     if (now.landDamage > 0) hurtFoe(o, now.landDamage, ox, oy, TUNE.gooEat);   // pays like a meal
   }
   if (g.healed >= 0.1) number(`+${Math.round(g.healed * 10) / 10} health`, p.x, p.feet - 88, 20, COLORS.text);
@@ -455,7 +512,7 @@ function spit() {
   let target = null, d = TUNE.spitRange;
   for (const e of foes) if (away(p, e) - bulk(e) < d) { target = e; d = away(p, e) - bulk(e); }
   if (!target) return;
-  const ahead = target.rest > 0 ? 0 : d / TUNE.spitSpeed * TUNE.enemySpeed * target.speed;
+  const ahead = target.rest > 0 || target.jab !== null ? 0 : d / TUNE.spitSpeed * TUNE.enemySpeed * target.speed;
   const dx = target.x + Math.cos(target.angle) * ahead - p.x, dy = target.feet + Math.sin(target.angle) * ahead - p.feet;
   const length = Math.hypot(dx, dy) || 1;
   p.aimX = dx / length; p.aimY = dy / length; p.aiming = 0.25;
@@ -566,6 +623,7 @@ function update(dt) {
   trail = trail.filter(t => t.life > 0);
   for (const b of bits) { b.x += b.vx * dt; b.y += b.vy * dt; b.vx *= 1 - 4 * dt; b.vy *= 1 - 4 * dt; b.life -= dt; }
   bits = bits.filter(b => b.life > 0);
+  updateScraps(dt);
 }
 
 // --- Drawing ---------------------------------------------------------------
@@ -609,23 +667,6 @@ function drawCooldown() {
   ctx.strokeStyle = 'rgba(167, 176, 204, 0.22)'; ctx.stroke();
   ctx.beginPath(); ctx.ellipse(p.x, p.feet - 2, 40, 17, 0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ready);
   ctx.strokeStyle = COLORS.tongue; ctx.globalAlpha = ready === 1 ? 1 : 0.6; ctx.stroke(); ctx.globalAlpha = 1;
-}
-
-function drawFoe(e) {
-  const size = radius(e);
-  ctx.save();
-  ctx.translate(e.x, e.feet - 12 - bulk(e) * 0.5 - (e.caught ? 0 : Math.abs(Math.sin(e.bob)) * 3)); ctx.rotate(e.angle);
-  ctx.beginPath(); ctx.moveTo(size * 1.1, 0); ctx.lineTo(-size * 0.85, -size * 0.9); ctx.lineTo(-size * 0.85, size * 0.9); ctx.closePath();
-  ctx.fillStyle = shade(e.slime, MAIN); ctx.fill();
-  if (e.flash > 0) { ctx.fillStyle = `rgba(255, 255, 255, ${0.9 * e.flash})`; ctx.fill(); }
-  ctx.lineWidth = e.boss ? 5 : 2.5; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.enemyEdge; ctx.stroke();
-  if (e.boss) for (const side of [-1, 1]) {   // two angry eyes
-    ctx.beginPath(); ctx.ellipse(size * 0.12, side * size * 0.27, 7, 5, side * 0.5, 0, 7); ctx.fillStyle = COLORS.enemyEdge; ctx.fill();
-    ctx.beginPath(); ctx.arc(size * 0.12 + 3, side * size * 0.27, 2.6, 0, 7); ctx.fillStyle = COLORS.bar; ctx.fill();
-  }
-  ctx.restore();
-  if (e.boss) drawBar(e.x, e.feet - 92, 96, 7, e.health / e.most);
-  else if (e.health < e.most) drawBar(e.x, e.feet - 36, 24, 3, e.health / e.most);
 }
 
 function drawBar(x, y, w, h, share) {
@@ -676,8 +717,9 @@ function draw() {
   ctx.setTransform(scale * ZOOM, 0, 0, scale * ZOOM, 0, 0);
   ctx.save(); ctx.translate(TUNE.shake * jolt * Math.sin(jolt * 25), 0);
   drawFloor();
+  drawScraps(true);
   drawCooldown();
-  for (const e of foes) drawShadow(e.x, e.feet, radius(e));
+  for (const e of foes) drawShadow(e.x, e.feet, radius(e) * (1 - clamp(e.lift / 60, 0, 0.4)));
   drawShadow(p.x, p.feet, 26 - p.height * 0.25);
   // Whatever is lower on the screen is closer, so it goes on top.
   let heroDrawn = false;
@@ -694,6 +736,7 @@ function draw() {
     ctx.lineWidth = 1.5; ctx.strokeStyle = PALE; ctx.stroke();
     ctx.restore();
   }
+  drawScraps(false);
   for (const b of bits) {
     ctx.globalAlpha = clamp(b.life * 2.5, 0, 1);
     ctx.fillStyle = b.color; ctx.fillRect(b.x - 2.5, b.y - 2.5, 5, 5);
@@ -772,7 +815,7 @@ function drawHud() {
   }
   const title = mode === 'title';
   text(title ? 'Blob Swarm' : 'Paused', W / 2, 200, 64);
-  const lines = title ? ['Triangles swarm in, tougher every round. He moves, spits and grapples by himself, and eats whole lines at once.',
+  const lines = title ? ['Paper triangles swarm in, tougher every round. He moves, spits and grapples by himself, and eats whole lines at once.',
     'Spend goo in the shop below: click, or press the key on the card. Goo and upgrades last until he goes down.',
     'Every round he clears pays pearls, more for later rounds. Those buy lasting upgrades in the pearl shop: P',
     'Auto-buy: B      Pause: Space      New run: R      Sound on or off: M      Show or hide the sliders: T'] : [];

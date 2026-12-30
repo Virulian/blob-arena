@@ -1,8 +1,12 @@
 # Blob Swarm
 
-An early top-down auto-battler starring the slime from Blob Arena. Triangles swarm in from every side. He moves by himself, spits slime at the closest one, and grapples whenever it has recharged, along the line with the most triangles, eating all of them.
+An early top-down auto-battler starring the slime from Blob Arena. Folded paper triangles swarm in from every side. He moves by himself, spits slime at the closest one, and grapples whenever it has recharged, along the line with the most triangles, eating all of them.
 
 The triangles come in rounds, each bigger and tougher than the last, with a boss every fifth round. He bites pieces off a boss until it is small enough to eat.
+
+Triangles hurt him with a jab: they lean back, aim at where he is heading, and stab with their point. Touching them is harmless.
+
+The wetter a triangle looks, the less health it has left: his slime stains it and its corners flop over. Only a boss has a health bar.
 
 A pop earns 1 goo and a meal earns 3. Goo buys upgrades in the shop under the arena. Both last one run. When he goes down the pearl shop opens, and the next run starts from round 1 when you press the button. Leaving the page is fine, the run goes on from the start of the same round.
 
@@ -20,4 +24,4 @@ Open `index.html` in a browser.
 - Show or hide the sliders: T. Click a group's name to open or close it
 - Try every upgrade at its highest level: Max upgrades, above the sliders. The same button puts your run and pearls back
 
-The fight is `game.js`, with its numbers in `TUNE` at the top. The upgrades and the shop are `shop.js`, and the pearl shop is `pearls.js`. The slime, the sounds and the slider panel are in `../shared`.
+The fight is `game.js`, with its numbers in `TUNE` at the top. How the paper looks and hops is `paper.js`. The upgrades and the shop are `shop.js`, and the pearl shop is `pearls.js`. The slime, the sounds and the slider panel are in `../shared`.

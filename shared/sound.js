@@ -74,6 +74,21 @@ function hiss(a, from, to, focus, time, vol, delay = 0) {
 
 const lift = link => 2 ** (Math.min(link, 8) * 2 / 12);   // up a whole tone per link
 
+// Swallowing, then a note that belongs to the color.
+function gulp(a, color, link) {
+  tone(a, 'sine', 300, 120, 0.09, 0.4, 0.14); tone(a, 'sine', 130, 380, 0.09, 0.35, 0.22);
+  const note = 523 * 2 ** ([0, 2, 4, 7, 9, 12][color] / 12) * lift(link);
+  tone(a, 'sine', note, note, 0.4, 0.22, 0.16); tone(a, 'sine', note * 2, note * 2, 0.25, 0.08, 0.16);
+}
+
+// Creasing paper: n sharp little clicks within `time`.
+function crackle(a, n, time, vol) {
+  for (let i = 0; i < n; i++) {
+    const from = 2600 + Math.random() * 3400;
+    hiss(a, from, from * 0.7, 1.5, 0.012 + Math.random() * 0.02, vol * (0.5 + Math.random() * 0.5), (i + Math.random() * 0.8) / n * time);
+  }
+}
+
 const SOUNDS = {
   // Hitting a surface: a soft pat when gentle, a big wet slap when hard.
   splat(a, hard) {
@@ -83,14 +98,19 @@ const SOUNDS = {
   },
   // `link`: how far into a chain he is. Every link sounds a step higher.
   tongue(a, link = 0) { const up = lift(link); hiss(a, 900 * up, 3800 * up, 2.5, 0.1, 0.6); tone(a, 'sine', 420 * up, 1100 * up, 0.08, 0.15 + 0.1 * Math.min(link, 1)); },
-  // Crunch, crunch, gulp, then a note that belongs to the color.
+  // Crunch, crunch, gulp.
   eat(a, color, link = 0) {
     hiss(a, 2400, 700, 1.5, 0.05, 0.9); hiss(a, 1700, 450, 1.5, 0.07, 0.9, 0.07);
     tone(a, 'triangle', 200, 90, 0.09, 0.4);
-    tone(a, 'sine', 300, 120, 0.09, 0.4, 0.14); tone(a, 'sine', 130, 380, 0.09, 0.35, 0.22);
-    const note = 523 * 2 ** ([0, 2, 4, 7, 9, 12][color] / 12) * lift(link);
-    tone(a, 'sine', note, note, 0.4, 0.22, 0.16); tone(a, 'sine', note * 2, note * 2, 0.25, 0.08, 0.16);
+    gulp(a, color, link);
   },
+  // The same with paper: it crumples instead of crunching.
+  eatPaper(a, color, link = 0) { crackle(a, 6, 0.13, 0.9); hiss(a, 1500, 500, 1.2, 0.1, 0.45); gulp(a, color, link); },
+  // It creases as it leans back, and swishes as it stabs.
+  lean(a) { crackle(a, 2, 0.09, 0.12); },
+  jab(a) { hiss(a, 3800, 1300, 1.6, 0.08, 0.22); },
+  // A paper triangle bursts.
+  rip(a) { hiss(a, 1700, 5200, 1, 0.1, 0.5); crackle(a, 3, 0.1, 0.4); tone(a, 'triangle', 300, 140, 0.08, 0.15); },
   hurt(a) { tone(a, 'square', 330, 95, 0.24, 0.16); hiss(a, 1300, 300, 1, 0.18, 0.5); },
   over(a) { [392, 330, 262, 196].forEach((f, i) => tone(a, 'triangle', f, f * 0.94, i < 3 ? 0.2 : 0.6, 0.35, 0.2 + i * 0.19)); },
   wake(a) { tone(a, 'sine', 480, 1150, 0.09, 0.3); tone(a, 'sine', 700, 1500, 0.1, 0.25, 0.09); },

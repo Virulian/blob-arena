@@ -45,6 +45,7 @@ function makeSlime(x, y, floor) {
     dizzy: 0, spin: 1,                 // seconds of dizziness left, and which way it turns
     flash: 0,                          // white flash after being hit, 1 to 0
     startled: false,
+    inside: null,                      // draws whatever is inside him, from his middle
     // Kept up to date by updateSlime:
     age: 0, blinkIn: 2, lookX: 0, lookY: 0, lastVx: 0,
     sides: Object.fromEntries(Object.keys(SIDES).map(k => [k, { flat: 0, v: 0, hold: 0, touching: false, was: false }])),
@@ -325,6 +326,7 @@ function drawSlime(p) {
   ctx.save();
   ctx.translate(p.x + shift.x, p.y + shift.y);
   paintGel(p, points, body);
+  if (p.inside) p.inside(wide, tall);   // what he swallowed, behind his face
   if (p.flash > 0) {   // just been hit
     ctx.beginPath();
     for (const [x, y] of points) ctx.lineTo(x, y);
