@@ -88,7 +88,7 @@ const TUNE = {
   flingFade: 4,            // how quickly a fling loses speed in the air (0 = not at all)
   restFlatten: 0.3,        // how much the blob flattens against a surface it rests on
   hitFlatten: 1,           // how hard it splats when it hits one
-  lean: 1,                 // how far it lags behind when it starts, stops, turns or flies
+  lean: 1,                 // how far it leans into its movement, and stretches when it flies
   wobble: 1,               // how much its surface ripples after being disturbed
   health: 3,
   hurtSafeTime: 1.2,
@@ -154,10 +154,12 @@ function reset() {
     flung: false,            // carrying speed from a grapple, until landing
     // Flattening against each side: amount, its speed, and how firmly it is held there.
     sides: Object.fromEntries(Object.keys(SIDES).map(k => [k, { flat: 0, v: 0, hold: 0, touching: false, was: false }])),
-    lean: 0, leanV: 0, lastVx: 0,      // sideways tilt: the top lags behind the base
+    lean: 0, leanV: 0, lastVx: 0,      // sideways tilt: the top leads the base
     trail: { x: 0, y: 0 },             // in the air: stretch along the direction of travel
     ripple: 0,
     coil: 0, coilX: 1, coilY: 0,       // squeezed like a spring, facing the grapple target
+    lookX: 0, lookY: 0,                // where the eyes sit on the body, -1 to 1 each way
+    roll: 0,                           // how far the face has turned, in radians
     squash: 0, squashV: 0,   // springy: positive is flat and wide, negative is tall
   };
   enemies = []; bits = [];
@@ -187,13 +189,13 @@ function touch(p, side, speed) {
 }
 
 function updateShape(p, dt) {
-  // Any change in sideways speed throws the top the other way, then it springs back.
-  // Moving steadily keeps a slight backward lean.
+  // The top leans the way the blob is moving, and springs further when it speeds up or
+  // turns. Hitting a wall is the exception: the top carries on into the wall.
   const change = clamp(p.vx - p.lastVx, -500, 500), grounded = p.sides.down.touching;
   p.lastVx = p.vx;
-  p.leanV -= change * 0.024;
-  const drag = grounded ? clamp(-p.vx / 330 * 0.14, -0.3, 0.3) : 0;
-  p.leanV += ((drag - p.lean) * 260 - p.leanV * 13) * dt;
+  p.leanV += change * (p.sides.left.touching || p.sides.right.touching ? -0.024 : 0.014);
+  const forward = clamp(p.vx / 330 * 0.25, -0.35, 0.35);
+  p.leanV += ((forward - p.lean) * 260 - p.leanV * 13) * dt;
   p.lean = clamp(p.lean + p.leanV * dt, -0.6, 0.6);
 
   const fast = Math.hypot(p.vx, p.vy) || 1, pull = grounded ? 0 : clamp(fast / 3500, 0, 0.35);
@@ -219,6 +221,30 @@ function updateShape(p, dt) {
     s.flat = clamp(s.flat + s.v * dt, -0.1, 0.6);
     s.hold = s.touching ? 1 : Math.max(0, s.hold - dt * 10);
     s.was = s.touching; s.touching = false;
+  }
+}
+
+// The eyes slide to the side the blob is moving toward. Standing still or aiming, they
+// follow the mouse. Sliding down a wall, they turn with it as if the blob were rolling.
+function updateFace(p, dt) {
+  const rolling = p.cling !== 0 && !p.ground && p.vy >= 0;
+  let x = 0, y = 0;
+  if (isHovering()) { x = p.coilX; y = p.coilY; }
+  else if (input.aiming || (p.ground && Math.abs(p.vx) < 30)) {
+    const d = dist(mouse, p) || 1;
+    x = (mouse.x - p.x) / d * 0.55; y = (mouse.y - p.y) / d * 0.5;
+  } else if (!rolling) {
+    const fast = Math.max(Math.hypot(p.vx, p.vy), 300);
+    x = p.vx / fast; y = p.vy / fast;
+  }
+  const ease = 1 - Math.exp(-16 * dt);
+  p.lookX += (x - p.lookX) * ease; p.lookY += (y - p.lookY) * ease;
+
+  // Capped, because a faster spin only looks like flicker.
+  if (rolling) p.roll -= p.cling * Math.min(p.vy / BLOB_R, 22) * dt;
+  else {
+    p.roll -= Math.round(p.roll / (2 * Math.PI)) * 2 * Math.PI;   // upright again, the short way round
+    p.roll *= Math.exp(-14 * dt);
   }
 }
 
@@ -638,6 +664,7 @@ function update(dt) {
   updateGrapple(dt);
   updatePlayer(dt);
   updateShape(player, dt);
+  updateFace(player, dt);
   updateEnemies(dt);
   for (const b of bits) { b.vy += 900 * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt; }
   bits = bits.filter(b => b.life > 0);
@@ -665,11 +692,15 @@ function drawBlob() {
   ctx.fillStyle = COLORS.blob; ctx.fill();
   ctx.lineWidth = 3; ctx.strokeStyle = COLORS.blobEdge; ctx.stroke();
 
-  const a = Math.atan2(mouse.y - p.y, mouse.x - p.x);
+  const cos = Math.cos(p.roll), sin = Math.sin(p.roll);
+  // A side pressed flat against a wall pushes the eyes in with it.
+  const room = ({ flat, hold }) => BLOB_R * wide * (1 - Math.max(flat, 0) * hold) - 5.5;
   ctx.fillStyle = COLORS.ink;
   for (const side of [-1, 1]) {
-    const [x, y] = windUp(p, side * 8 * wide + Math.cos(a) * 5 + tilt(-BLOB_R * 0.15), -BLOB_R * 0.15 * tall + Math.sin(a) * 4);
-    ctx.beginPath(); ctx.arc(x, y, 3.6, 0, 7);
+    const ex = side * 8 * (1 - 0.25 * Math.abs(p.lookX)) + p.lookX * 9, ey = p.lookY * 8 - BLOB_R * 0.15;
+    const rx = ex * cos - ey * sin, ry = ex * sin + ey * cos;
+    const [x, y] = windUp(p, rx * wide + tilt(ry), ry * tall);
+    ctx.beginPath(); ctx.arc(clamp(x, -room(p.sides.left), room(p.sides.right)), y, 3.6, 0, 7);
     ctx.fill();
   }
   ctx.restore();
@@ -826,7 +857,7 @@ const SLIDERS = {
   'Blob': [
     ['restFlatten', 'Flatten when resting', 0, 0.5, 0.05, percent],
     ['hitFlatten', 'Splat on impact', 0, 2, 0.1, percent],
-    ['lean', 'Lean and drag', 0, 2, 0.1, percent],
+    ['lean', 'Lean and stretch', 0, 2, 0.1, percent],
     ['wobble', 'Wobble', 0, 2, 0.1, percent],
   ],
   'Grapple': [
@@ -988,6 +1019,7 @@ function frame(now) {
   while (bank >= STEP) {
     bank -= STEP;
     if (mode === 'play') { tick(STEP); if (mode === 'over') overAt = now; }
+    else if (mode === 'title') updateFace(player, STEP);
   }
   draw();
   requestAnimationFrame(frame);
