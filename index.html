@@ -74,7 +74,7 @@ const TUNE = {
   grappleRange: 480,
   grappleAimHelp: 45,      // how close the aim must pass to an enemy to lock on
   grappleHookSpeed: 6000,
-  grappleHover: 0.35,      // from letting go until the flight starts (never before the tongue lands)
+  grappleHover: 0.2,       // from letting go until the flight starts (never before the tongue lands)
   pullAccel: 6000,         // how hard the tongue pulls, in px/s per second
   pullMinStart: 720,       // least speed toward the enemy when the pull begins
   pullMaxSpeed: 1800,      // chained grapples build speed up to this
@@ -313,6 +313,7 @@ function updatePlayer(dt) {
   // Presses are timed in real seconds, so they feel the same in slow motion.
   const realDt = dt / timeScale;
   p.buffer = input.jumpPressed ? TUNE.jumpBuffer : Math.max(0, p.buffer - realDt);
+  if (input.jumpPressed && grapple && !aboutToEat(p)) cancelGrapple();
   input.jumpPressed = false;
 
   if (isHovering()) {
@@ -477,6 +478,19 @@ function updateGrapple(dt) {
     p.vx = dx * speed; p.vy = dy * speed;
     p.ground = null;
   }
+}
+
+// So close that a jump press is meant for after the bite. It is saved, not a cancel.
+const aboutToEat = p => grapple.phase === 'pull'
+  && dist(p, grapple.to) < Math.hypot(p.vx, p.vy) * TUNE.jumpBuffer / 2;
+
+// Lets go of the enemy. The blob keeps its speed, and the press that did this then
+// counts as a normal jump press.
+function cancelGrapple() {
+  player.flung = grapple.phase === 'pull';
+  player.safe = Math.max(player.safe, 0.3);
+  grapple.target.caught = false;
+  grapple = null;
 }
 
 // A steady force toward the enemy, on top of whatever speed the blob already had.
@@ -721,6 +735,7 @@ function draw() {
     'Move: A / D or the arrow keys',
     'Jump: tap Space for a small hop, press longer for a full jump, again in the air to double jump',
     'Grapple: hold the mouse button to slow time and aim, let go to eat the ringed triangle',
+    'Cancel a grapple: jump',
     'Drop through a platform: S or Down',
     'Practice mode: T',
   ], 'Click or press Space to start');
