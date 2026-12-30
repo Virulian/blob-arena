@@ -74,13 +74,14 @@ const TUNE = {
   grappleRange: 480,
   grappleAimHelp: 45,      // how close the aim must pass to an enemy to lock on
   grappleHookSpeed: 2600,
-  pullAccel: 1800,         // how hard the tongue pulls, in px/s per second
-  pullMinStart: 120,       // least speed toward the enemy when the pull begins
+  grappleHover: 0.35,      // from letting go until the flight starts (never before the tongue lands)
+  pullAccel: 6000,         // how hard the tongue pulls, in px/s per second
+  pullMinStart: 720,       // least speed toward the enemy when the pull begins
   pullMaxSpeed: 1800,      // chained grapples build speed up to this
   aimTimeScale: 0.12,      // game speed while holding the mouse to aim (1 = normal)
   aimEase: 20,             // how quickly time slows down and speeds back up
   flingMinHop: 250,        // least upward speed after eating, so flat grapples still leave the ground
-  flingFade: 0.8,          // how quickly a fling loses speed in the air (0 = not at all)
+  flingFade: 4,            // how quickly a fling loses speed in the air (0 = not at all)
   restFlatten: 0.3,        // how much the blob flattens against a surface it rests on
   hitFlatten: 1,           // how hard it splats when it hits one
   lean: 1,                 // how far it lags behind when it starts, stops, turns or flies
@@ -149,6 +150,7 @@ function reset() {
     lean: 0, leanV: 0, lastVx: 0,      // sideways tilt: the top lags behind the base
     trail: { x: 0, y: 0 },             // in the air: stretch along the direction of travel
     ripple: 0,
+    coil: 0, coilX: 1, coilY: 0,       // squeezed like a spring, facing the grapple target
     squash: 0, squashV: 0,   // springy: positive is flat and wide, negative is tall
   };
   enemies = []; bits = [];
@@ -194,6 +196,16 @@ function updateShape(p, dt) {
 
   p.ripple = clamp(p.ripple + Math.abs(change) / 9000, 0, 0.14) * Math.exp(-5 * dt);
 
+  // Hovering winds the blob up, tightest right before the flight, then it lets go.
+  let wind = 0;
+  if (isHovering()) {
+    const e = grapple.target, d = dist(e, p) || 1;
+    p.coilX = (e.x - p.x) / d; p.coilY = (e.y - p.y) / d;
+    wind = clamp(grapple.t / (TUNE.grappleHover || 0.01), 0, 1);
+    p.ripple = Math.max(p.ripple, 0.05 * p.coil);
+  }
+  p.coil += (wind - p.coil) * (1 - Math.exp(-30 * dt));
+
   for (const s of Object.values(p.sides)) {
     const rest = s.touching ? TUNE.restFlatten : 0;
     s.v += ((rest - s.flat) * 420 - s.v * 17) * dt;
@@ -201,6 +213,13 @@ function updateShape(p, dt) {
     s.hold = s.touching ? 1 : Math.max(0, s.hold - dt * 10);
     s.was = s.touching; s.touching = false;
   }
+}
+
+// Wound up for a grapple: short and fat along the line to the target, and drawn back.
+function windUp(p, x, y) {
+  const toward = x * p.coilX + y * p.coilY, short = -0.35 * p.coil * toward - 7 * p.coil;
+  const beside = (x * -p.coilY + y * p.coilX) * 0.25 * p.coil;
+  return [x + p.coilX * short - p.coilY * beside, y + p.coilY * short + p.coilX * beside];
 }
 
 // Outline of the blob around its center, plus how far to shift it so that the
@@ -232,6 +251,7 @@ function blobShape(p) {
     const across = (x * -ty + y * tx) * stretch * -0.6;
     x += tx * longer - ty * across; y += ty * longer + tx * across;
     x += tilt(y);
+    [x, y] = windUp(p, x, y);
     // Bulge out along each surface, most of all right next to it...
     let bulgeX = 1, bulgeY = 1;
     for (const { nx, ny, extent, flat, grip } of planes) {
@@ -295,7 +315,19 @@ function updatePlayer(dt) {
   p.buffer = input.jumpPressed ? TUNE.jumpBuffer : Math.max(0, p.buffer - realDt);
   input.jumpPressed = false;
 
-  if (grapple && grapple.phase === 'pull') { pullPlayer(dt); return; }
+  if (isHovering()) {
+    // Glide to a stop in midair, with no gravity or steering.
+    const keep = Math.exp(-14 * dt);
+    p.vx *= keep; p.vy *= keep;
+    // Stay clear of any platform just below, so there is room to wind up.
+    const close = PLATFORMS.some(plat => plat !== p.dropFrom && isOver(p, plat)
+      && plat.y - p.y >= BLOB_R - 0.5 && plat.y - p.y < BLOB_R + 10);
+    if (close) p.vy = Math.min(p.vy, -140);
+    p.ground = null; p.coyote = 0;
+    movePlayer(p, dt);
+    return;
+  }
+  if (grapple) { pullPlayer(dt); return; }
 
   const left = keys.has('KeyA') || keys.has('ArrowLeft');
   const right = keys.has('KeyD') || keys.has('ArrowRight');
@@ -345,6 +377,11 @@ function updatePlayer(dt) {
   } else {
     p.vy = Math.min(p.vy + TUNE.gravity * dt, 1400);
   }
+  movePlayer(p, dt);
+}
+
+// Moves the blob at its current speed, stopping at walls and landing on platforms.
+function movePlayer(p, dt) {
   const oldFeet = p.y + BLOB_R;
   p.x += p.vx * dt;
   p.y += p.vy * dt;
@@ -407,22 +444,38 @@ function findTarget() {
 function fireGrapple() {
   const target = grapple ? null : findTarget();
   if (!target) return;
-  grapple = { phase: 'out', x: player.x, y: player.y, target };
+  const p = player;
+  grapple = { phase: 'out', x: p.x, y: p.y, target, t: 0, vx: p.vx, vy: p.vy };
+  p.jump = null;
 }
+
+// The tongue is out but the flight hasn't started yet.
+const isHovering = () => grapple !== null && grapple.phase !== 'pull';
 
 function updateGrapple(dt) {
   if (input.fire) { fireGrapple(); input.fire = false; }
-  if (!grapple || grapple.phase !== 'out') return;
-  const g = grapple, e = g.target, move = TUNE.grappleHookSpeed * dt;
-  const d = dist(g, e);
-  if (d < ENEMY_R + move) {
-    g.phase = 'pull'; e.caught = true;
-    g.x = e.x; g.y = e.y;
-    // Pull to where the blob would sit in the enemy's place.
-    g.to = { x: clamp(e.x, BLOB_R, W - BLOB_R), y: e.y + ENEMY_R - BLOB_R };
-    player.ground = null; player.jump = null;
-  } else {
-    g.x += (e.x - g.x) / d * move; g.y += (e.y - g.y) / d * move;
+  if (!isHovering()) return;
+  const g = grapple, e = g.target, p = player;
+  g.t += dt / timeScale;   // real seconds, like jump presses
+
+  if (g.phase === 'out') {
+    const d = dist(g, e), move = TUNE.grappleHookSpeed * dt;
+    if (d < ENEMY_R + move) {
+      g.phase = 'hold'; e.caught = true;
+      g.x = e.x; g.y = e.y;
+      // Pull to where the blob would sit in the enemy's place.
+      g.to = { x: clamp(e.x, BLOB_R, W - BLOB_R), y: e.y + ENEMY_R - BLOB_R };
+    } else {
+      g.x += (e.x - g.x) / d * move; g.y += (e.y - g.y) / d * move;
+    }
+  }
+  if (g.phase === 'hold' && g.t >= TUNE.grappleHover) {
+    g.phase = 'pull';
+    // Take off with whatever speed toward the enemy the blob had before the hover.
+    const d = dist(p, g.to) || 0.001, dx = (g.to.x - p.x) / d, dy = (g.to.y - p.y) / d;
+    const speed = Math.max(g.vx * dx + g.vy * dy, 0);
+    p.vx = dx * speed; p.vy = dy * speed;
+    p.ground = null;
   }
 }
 
@@ -498,8 +551,8 @@ function updateEnemies(dt) {
     if (e.x > hi) { e.x = hi; e.dir = -1; }
   }
 
-  const pulling = grapple && grapple.phase === 'pull';
-  if (!practice && !pulling && player.safe <= 0) {
+  // Nothing can hit the blob during a grapple, since it can't dodge.
+  if (!practice && !grapple && player.safe <= 0) {
     const hit = enemies.find(e => dist(e, player) < BLOB_R + ENEMY_R - 6);
     if (hit) hurtPlayer(hit);
   }
@@ -554,8 +607,8 @@ function drawBlob() {
   const a = Math.atan2(mouse.y - p.y, mouse.x - p.x);
   ctx.fillStyle = COLORS.ink;
   for (const side of [-1, 1]) {
-    ctx.beginPath();
-    ctx.arc(side * 8 * wide + Math.cos(a) * 5 + tilt(-BLOB_R * 0.15), -BLOB_R * 0.15 * tall + Math.sin(a) * 4, 3.6, 0, 7);
+    const [x, y] = windUp(p, side * 8 * wide + Math.cos(a) * 5 + tilt(-BLOB_R * 0.15), -BLOB_R * 0.15 * tall + Math.sin(a) * 4);
+    ctx.beginPath(); ctx.arc(x, y, 3.6, 0, 7);
     ctx.fill();
   }
   ctx.restore();
@@ -707,11 +760,12 @@ const SLIDERS = {
   'Grapple': [
     ['grappleRange', 'Range', 150, 1400, 10, px],
     ['grappleHookSpeed', 'Tongue speed', 500, 8000, 100, speed],
-    ['pullAccel', 'Pull acceleration', 300, 6000, 100, plain],
+    ['grappleHover', 'Hover before flight', 0, 1.5, 0.05, seconds],
+    ['pullAccel', 'Pull acceleration', 300, 12000, 100, plain],
     ['pullMinStart', 'Lowest starting speed', 20, 1500, 10, plain],
     ['pullMaxSpeed', 'Top grapple speed', 500, 3000, 50, plain],
     ['flingMinHop', 'Lowest bounce', 0, 800, 10, plain],
-    ['flingFade', 'Fling fade', 0, 4, 0.1, plain],
+    ['flingFade', 'Fling fade', 0, 8, 0.1, plain],
   ],
 };
 
@@ -763,6 +817,7 @@ function buildPanel() {
       setTune(key, Number.isFinite(v) ? clamp(v, min, max) : DEFAULTS[key]);
     }
   }
+  saveTune();   // forget saved values that match the defaults by now
 }
 
 copyButton.addEventListener('click', async () => {
