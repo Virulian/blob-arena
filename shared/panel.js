@@ -1,50 +1,8 @@
 'use strict';
 
-// The slider panel, the keys and the main loop.
-
-const px = v => `${v} px`, speed = v => `${v} px/s`, percent = v => `${Math.round(v * 100)}%`;
-const seconds = v => `${v.toFixed(2)} s`, plain = v => String(v);
-
-// key, label, lowest, highest, step, how to show it
-const SLIDERS = {
-  'General': [
-    ['gameSpeed', 'Game speed', 0.1, 4, 0.1, percent],
-    ['volume', 'Volume', 0, 1, 0.05, percent],
-  ],
-  'Walking': [
-    ['walkSpeed', 'Walking speed', 20, 400, 5, speed],
-    ['hopHeight', 'Hop height (0 = slide)', 0, 60, 1, px],
-    ['hopTime', 'Hop length', 0.15, 0.8, 0.01, seconds],
-    ['groupGap', 'Distance between groups', 250, 1200, 10, px],
-    ['groupMax', 'Biggest group', 1, 6, 1, plain],
-  ],
-  'His attack': [
-    ['attackEvery', 'Time between slams', 0.2, 3, 0.05, seconds],
-    ['windTime', 'Wind-up', 0.05, 1, 0.01, seconds],
-    ['slamDamage', 'Slam damage', 1, 50, 1, plain],
-    ['slamWidth', 'Slam width', 0, 200, 2, px],
-    ['knockback', 'Knockback', 0, 150, 2, px],
-    ['stagger', 'Stagger time', 0, 1.5, 0.05, seconds],
-    ['reach', 'Reach', 60, 200, 2, px],
-    ['health', 'Health', 10, 300, 5, plain],
-  ],
-  'Eating': [
-    ['eatTime', 'Time per meal', 0.2, 2, 0.05, seconds],
-    ['mealHeal', 'Health per meal', 0, 50, 1, plain],
-  ],
-  'Triangles': [
-    ['enemyHealth', 'Health', 1, 200, 1, plain],
-    ['enemyDamage', 'Stab damage', 0, 50, 1, plain],
-    ['enemyAttackEvery', 'Rest between stabs', 0.1, 5, 0.1, seconds],
-    ['enemyWind', 'Warning before a stab', 0.05, 1.5, 0.05, seconds],
-    ['enemySpeed', 'Walking speed', 10, 300, 5, speed],
-  ],
-  'Impact and luck': [
-    ['timingLuck', 'Timing luck', 0, 0.6, 0.05, percent],
-    ['hitStop', 'Freeze on a hit', 0, 0.25, 0.01, seconds],
-    ['shake', 'Screen shake', 0, 15, 0.5, px],
-  ],
-};
+// The slider panel, the keys and the main loop, shared by the demos that tune themselves.
+// A game loads this last. It provides TUNE, SLIDERS and SAVE_NAME, plus reset(), update(dt),
+// draw(), mode and slime.
 
 const DEFAULTS = { ...TUNE };
 const panel = document.getElementById('panel'), stage = document.getElementById('stage');
@@ -68,12 +26,12 @@ function setTune(key, value) {
 // Only changed values are kept, so new defaults in this file still take effect.
 function saveTune() {
   const changed = Object.fromEntries(changedKeys().map(k => [k, TUNE[k]]));
-  try { localStorage.setItem('blobBattlerTune', JSON.stringify(changed)); } catch {}
+  try { localStorage.setItem(`${SAVE_NAME}Tune`, JSON.stringify(changed)); } catch {}
 }
 
 function buildPanel() {
   let saved = {};
-  try { saved = JSON.parse(localStorage.getItem('blobBattlerTune')) || {}; } catch {}
+  try { saved = JSON.parse(localStorage.getItem(`${SAVE_NAME}Tune`)) || {}; } catch {}
 
   for (const [group, items] of Object.entries(SLIDERS)) {
     const h = document.createElement('h2');
@@ -98,7 +56,7 @@ function buildPanel() {
 }
 
 copyButton.addEventListener('click', async () => {
-  const str = 'Blob Battler settings\n' + changedKeys().map(k => `${k}: ${TUNE[k]},  // was ${DEFAULTS[k]}`).join('\n');
+  const str = `${document.title} settings\n` + changedKeys().map(k => `${k}: ${TUNE[k]},  // was ${DEFAULTS[k]}`).join('\n');
   try {
     await navigator.clipboard.writeText(str);
     copyButton.textContent = 'Copied';

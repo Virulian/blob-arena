@@ -11,13 +11,14 @@
   h1 { margin: 0; font-size: 46px; line-height: 1.1; }
   .hint { margin: 8px 0 28px; text-align: center; color: #a7b0cc; }
   #cards { width: 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 28px; }
-  .card { display: block; width: 400px; max-width: 100%; box-sizing: border-box; overflow: hidden; color: inherit; text-decoration: none;
+  .card { display: block; width: 360px; max-width: 100%; box-sizing: border-box; overflow: hidden; color: inherit; text-decoration: none;
           background: #1f2638; border: 3px solid #39415a; border-radius: 14px; transition: transform 0.15s, border-color 0.15s; }
   .card canvas { display: block; width: 100%; aspect-ratio: 16 / 9; }
   .card h2 { margin: 14px 18px 4px; font-size: 24px; }
   .card p { margin: 0 18px 16px; color: #c3cbe3; }
   .card.picked { border-color: #e4f9ff; transform: translateY(-6px); outline: none; }
-  #floor { display: block; width: 100%; height: 170px; flex: none; }
+  /* Taller than the gap under the cards, so the top of a hop is never cut off. */
+  #floor { display: block; position: relative; width: 100%; height: 280px; margin-top: -110px; flex: none; pointer-events: none; }
   @media (prefers-reduced-motion: reduce) { .card { transition: none; } }
 </style>
 </head>
@@ -28,7 +29,7 @@
   <nav id="cards" aria-label="Demos"></nav>
 </main>
 <canvas id="floor" aria-hidden="true"></canvas>
-<script src="battler/slime.js"></script>
+<script src="shared/slime.js"></script>
 <script>
 'use strict';
 
@@ -39,6 +40,8 @@ const DEMOS = [
     text: 'You play the slime: jump, stick to walls, and grapple triangles to eat them.' },
   { folder: 'battler', name: 'Blob Battler', color: 2, paint: paintBattler,
     text: 'He walks and fights by himself. Watch, and tune the fight with sliders.' },
+  { folder: 'swarm', name: 'Blob Swarm', color: 3, paint: paintSwarm,
+    text: 'Seen from above: triangles swarm in from every side while he spits and grapples.' },
 ];
 
 let ctx;   // slime.js draws on whichever canvas this is
@@ -79,7 +82,7 @@ function ground(x, y, w, h) {
   ctx.fillStyle = '#8d99bd'; ctx.fillRect(x, y, w, 3);
 }
 
-const flyer = makeSlime(0, 0, 999), fighter = makeSlime(150, 230 - BLOB_R, 230);
+const flyer = makeSlime(0, 0, 999), fighter = makeSlime(150, 230 - BLOB_R, 230), roamer = makeSlime(240, 150 - BLOB_R, 150);
 
 // Reeling himself in toward a triangle, jaws open.
 function paintArena(t) {
@@ -104,12 +107,34 @@ function paintBattler(t) {
   drawSlime(fighter);
 }
 
+// Surrounded, spitting at one triangle after another.
+function paintSwarm(t) {
+  ctx.fillStyle = '#1a2030'; ctx.fillRect(0, 0, 480, 270);
+  ctx.beginPath(); ctx.ellipse(240, 148, 40, 17, 0, 0, 7); ctx.lineWidth = 3; ctx.strokeStyle = '#ffd9a0'; ctx.stroke();
+  const around = SWARM.map(([angle, far, color], i) => {
+    const d = far + 8 * Math.sin(t * 1.5 + i);
+    return { x: 240 + Math.cos(angle) * d * 1.5, y: 130 + Math.sin(angle) * d, color };
+  });
+  for (const e of around) {
+    ctx.save(); ctx.translate(e.x, e.y); ctx.rotate(Math.atan2(130 - e.y, 240 - e.x));
+    triangle(0, 0, SLIMES[e.color], 1); ctx.restore();
+  }
+  const shot = t * 1.6 % 1, e = around[Math.floor(t * 1.6) % around.length], k = 0.25 + shot * 0.6;
+  ctx.beginPath(); ctx.arc(lerp(240, e.x, k), lerp(130, e.y, k), 6, 0, 7);
+  ctx.fillStyle = shade(roamer.slime, MAIN); ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = PALE; ctx.stroke();
+  roamer.gazeX = Math.sign(e.x - 240) * 0.7; roamer.gazeY = Math.sign(e.y - 130) * 0.4;
+  drawSlime(roamer);
+}
+const SWARM = [[0.3, 95, 2], [1.5, 100, 1], [2.7, 100, 5], [3.6, 90, 4], [4.6, 95, 0], [5.6, 100, 1]];   // angle, distance, color
+
 function updatePictures(t) {
   Object.assign(flyer, { vx: 620, vy: -210, gape: true, gazeX: 0.9, gazeY: -0.3 });
   updateSlime(flyer, STEP);
   touch(fighter, 'down', 0);
   fighter.gazeX = 0.8; fighter.wind = clamp(Math.sin(t * 2.4) * 2, 0, 1);
   updateSlime(fighter, STEP);
+  touch(roamer, 'down', 0);
+  updateSlime(roamer, STEP);
 }
 
 // --- The slime at the bottom, who hops to whichever demo is picked ---------

@@ -9,4 +9,4 @@ Open `index.html` in a browser.
 - Sound on or off: M
 - Show or hide the sliders: T
 
-Files: `slime.js` is the slime himself (shape, face, gel), `sound.js` the sounds, `game.js` the fight, with its numbers in `TUNE` at the top, and `panel.js` the sliders, keys and main loop.
+The fight is `game.js`, with its numbers in `TUNE` at the top. The slime, the sounds and the slider panel are in `../shared`.

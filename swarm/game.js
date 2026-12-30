@@ -1,0 +1,538 @@
+'use strict';
+
+// ---------------------------------------------------------------------------
+// Tuning: change these numbers and refresh, or use the sliders while it runs.
+// Distances are in px of the game world, times in seconds.
+// ---------------------------------------------------------------------------
+const TUNE = {
+  gameSpeed: 1,
+  volume: 0.6,
+  // Moving
+  moveSpeed: 150,
+  hopHeight: 12,
+  hopTime: 0.3,
+  caution: 110,            // how close triangles can come before he backs away
+  health: 100,
+  // Grapple: tongue out, wind up, fly in, eat, slide on
+  grappleEvery: 1.8,       // the cooldown, from one meal to the next grapple
+  grappleRange: 260,
+  tongueSpeed: 2600,
+  windTime: 0.12,
+  pullAccel: 6000,
+  pullMaxSpeed: 1300,
+  flingKeep: 0.45,         // how much of the flight speed he keeps after the bite
+  shoveRange: 95,          // the bite pushes other triangles this close away
+  mealHeal: 3,
+  // Spitting slime in between
+  spitEvery: 0.45,
+  spitRange: 230,
+  spitDamage: 9,
+  spitSpeed: 520,
+  spitPush: 10,            // how far a hit pushes a triangle back
+  // Triangles
+  spawnEvery: 0.6,
+  maxEnemies: 22,
+  enemyHealth: 18,
+  enemyDamage: 12,
+  enemySpeed: 125,
+  // Impact
+  hitStop: 0.04,           // everything freezes this long on a bite
+  shake: 3,
+};
+const SAVE_NAME = 'blobSwarm';
+
+// key, label, lowest, highest, step, how to show it
+const SLIDERS = {
+  'General': [
+    ['gameSpeed', 'Game speed', 0.1, 4, 0.1, percent],
+    ['volume', 'Volume', 0, 1, 0.05, percent],
+  ],
+  'Grapple': [
+    ['grappleEvery', 'Cooldown', 0, 10, 0.1, seconds],
+    ['grappleRange', 'Range', 80, 600, 10, px],
+    ['tongueSpeed', 'Tongue speed', 500, 6000, 100, speed],
+    ['windTime', 'Wind-up', 0, 0.6, 0.01, seconds],
+    ['pullAccel', 'Pull acceleration', 1000, 12000, 100, plain],
+    ['pullMaxSpeed', 'Top flight speed', 400, 2500, 50, speed],
+    ['flingKeep', 'Slide after a bite', 0, 1, 0.05, percent],
+    ['shoveRange', 'Bite shove range', 0, 300, 5, px],
+    ['mealHeal', 'Health per meal', 0, 30, 1, plain],
+  ],
+  'Spit': [
+    ['spitEvery', 'Time between spits', 0.05, 2, 0.05, seconds],
+    ['spitDamage', 'Damage', 0, 40, 1, plain],
+    ['spitRange', 'Range', 60, 600, 10, px],
+    ['spitSpeed', 'Speed', 150, 1200, 10, speed],
+    ['spitPush', 'Push', 0, 80, 1, px],
+  ],
+  'Moving': [
+    ['moveSpeed', 'Speed', 40, 400, 5, speed],
+    ['caution', 'Keeps this far away', 40, 350, 10, px],
+    ['hopHeight', 'Hop height (0 = slide)', 0, 50, 1, px],
+    ['hopTime', 'Hop length', 0.15, 0.8, 0.01, seconds],
+    ['health', 'Health', 10, 300, 5, plain],
+  ],
+  'Triangles': [
+    ['spawnEvery', 'Time between arrivals', 0.1, 4, 0.05, seconds],
+    ['maxEnemies', 'Most at once', 1, 80, 1, plain],
+    ['enemyHealth', 'Health', 1, 100, 1, plain],
+    ['enemyDamage', 'Damage', 0, 50, 1, plain],
+    ['enemySpeed', 'Speed', 10, 250, 2, speed],
+  ],
+  'Impact': [
+    ['hitStop', 'Freeze on a bite', 0, 0.25, 0.01, seconds],
+    ['shake', 'Screen shake', 0, 15, 0.5, px],
+  ],
+};
+
+const W = 1280, H = 720, ZOOM = 1.25;           // the canvas, and how much the world is magnified
+const ROOM_W = W / ZOOM, ROOM_H = H / ZOOM;     // so this much of the world fits on screen
+const EDGE = 34, ENEMY_R = 14, STEP = 1 / 120;  // EDGE: how close he gets to the sides
+const DOWN_TIME = 2.4;                          // how long he lies there after losing
+
+const COLORS = {
+  floor: '#1a2030', speck: '#232b40', edge: '#39415a', shadow: 'rgba(5, 7, 12, 0.45)',
+  enemyEdge: '#f4ecff', tongue: '#ffd9a0', text: '#eef2ff', dim: '#a7b0cc', bar: '#0b0d12',
+};
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let mode = 'title';        // title | play | paused
+let slime, foes, spits, trail, bits, numbers, spawnIn, freeze, jolt, totals, bestTime = 0;
+
+// The slime's place on the floor is (x, feet). His middle, slime.y, is above that by his
+// own size and the height of his hop. Everything measures distances along the floor.
+function reset() {
+  slime = makeSlime(ROOM_W / 2, ROOM_H / 2, 1e4);
+  Object.assign(slime, {
+    health: TUNE.health, feet: ROOM_H / 2, height: 0, mx: 0, my: 0,   // mx, my: speed along the floor
+    hopT: 0, circling: 1, turnIn: 3,
+    cool: 1, spitIn: 0.5, safe: 0,
+    act: null, t: 0, grapple: null,
+  });
+  foes = []; spits = []; trail = []; bits = []; numbers = [];
+  spawnIn = 0.3; freeze = 0; jolt = 0;
+  totals = { time: 0, eaten: 0, popped: 0 };
+}
+
+const away = (a, b) => Math.hypot(a.x - b.x, a.feet - b.feet);
+
+// --- Triangles -------------------------------------------------------------
+
+function spawn() {
+  const along = Math.random(), side = Math.floor(Math.random() * 4), out = 30;
+  const x = side === 0 ? -out : side === 1 ? ROOM_W + out : along * ROOM_W;
+  const feet = side === 2 ? -out : side === 3 ? ROOM_H + out : along * ROOM_H;
+  const colors = SLIMES.filter(c => c !== slime.slime);
+  foes.push({
+    x, feet, pushX: 0, pushY: 0, angle: Math.atan2(slime.feet - feet, slime.x - x),
+    health: TUNE.enemyHealth, slime: colors[Math.floor(Math.random() * colors.length)],
+    speed: 0.8 + Math.random() * 0.4, flank: Math.random() * 2 - 1, flash: 0, rest: 0, bob: Math.random() * 6, caught: false,
+  });
+}
+
+function updateFoes(dt) {
+  const p = slime, down = p.act === 'down';
+  spawnIn -= dt;
+  if (spawnIn <= 0 && !down) {
+    spawnIn = TUNE.spawnEvery * (0.7 + Math.random() * 0.6);
+    if (foes.length < TUNE.maxEnemies) spawn();
+  }
+  for (const e of foes) {
+    e.flash = Math.max(0, e.flash - dt * 7);
+    if (e.caught) continue;
+    const fade = Math.exp(-8 * dt);
+    e.x += e.pushX * dt; e.feet += e.pushY * dt; e.pushX *= fade; e.pushY *= fade;
+    e.rest = Math.max(0, e.rest - dt);
+    const d = away(p, e) || 1, dx = (p.x - e.x) / d, dy = (p.feet - e.feet) / d;
+    // From far off each heads for its own side of him, so they surround him instead of queueing up.
+    const turn = Math.atan2(dy, dx) + e.flank * clamp((d - 70) / 200, 0, 1) - e.angle;
+    e.angle += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-6 * dt));
+    if (e.rest > 0 || down) continue;
+    const step = TUNE.enemySpeed * e.speed * dt;
+    e.x += Math.cos(e.angle) * step; e.feet += Math.sin(e.angle) * step; e.bob += dt * 10;
+    if (d < BLOB_R + ENEMY_R - 8 && p.safe <= 0 && !p.grapple) hurtSlime(e, dx, dy);
+  }
+  // Keep them from piling up on one spot.
+  for (let i = 0; i < foes.length; i++) for (let k = i + 1; k < foes.length; k++) {
+    const a = foes[i], b = foes[k], dx = b.x - a.x, dy = b.feet - a.feet, d = Math.hypot(dx, dy) || 0.01;
+    if (d >= ENEMY_R * 2 || a.caught || b.caught) continue;
+    const half = (ENEMY_R * 2 - d) / d * 0.15;
+    a.x -= dx * half; a.feet -= dy * half; b.x += dx * half; b.feet += dy * half;
+  }
+}
+
+function push(e, dx, dy, distance) { e.pushX += dx * distance * 8; e.pushY += dy * distance * 8; }
+
+function hurtFoe(e, damage, dx, dy) {
+  e.health -= damage; e.flash = 1;
+  push(e, dx, dy, TUNE.spitPush);
+  if (e.health > 0) { sound('hit'); return; }
+  foes.splice(foes.indexOf(e), 1);
+  totals.popped++;
+  burst(e.x, e.feet - 12, shade(e.slime, MAIN), 10);
+  sound('ko');
+}
+
+// --- What the slime does ---------------------------------------------------
+
+function hurtSlime(e, dx, dy) {
+  const p = slime;
+  p.health = Math.max(0, p.health - TUNE.enemyDamage);
+  p.flash = 1; p.safe = 0.6; p.squashV -= 5;
+  p.mx += dx * 160; p.my += dy * 160;
+  push(e, -dx, -dy, 40); e.rest = 0.5;
+  number(`-${TUNE.enemyDamage}`, p.x, p.feet - 62, 26, COLORS.tongue);
+  sound('hurt');
+  if (p.health > 0) return;
+  p.act = 'down'; p.t = 0; p.dizzy = DOWN_TIME - 0.4; p.dentV += 14;
+  bestTime = Math.max(bestTime, totals.time);
+  burst(p.x, p.y, shade(p.slime, MAIN), 14);
+  sound('over');
+}
+
+function getUp() {
+  for (const e of foes) burst(e.x, e.feet - 12, shade(e.slime, MAIN), 5);
+  const { x, feet, slime: color } = slime;
+  const { sides, squash } = slime;
+  reset();
+  Object.assign(slime, { x, feet, y: feet - BLOB_R, slime: color, oldSlime: color, sides, squash, squashV: -9 });
+  sound('wake');
+}
+
+// He keeps his distance from triangles, stays off the edges, and circles around the crowd
+// instead of standing still.
+function steer(dt) {
+  const p = slime;
+  let x = 0, y = 0, crowdX = 0, crowdY = 0, near = null, nearD = Infinity;
+  for (const e of foes) {
+    const d = away(p, e) || 1, close = clamp(1 - d / (TUNE.caution * 1.3), 0, 1);
+    x += (p.x - e.x) / d * close * 2.4; y += (p.feet - e.feet) / d * close * 2.4;
+    crowdX += (e.x - p.x) / d / d; crowdY += (e.feet - p.feet) / d / d;
+    if (d < nearD) { near = e; nearD = d; }
+  }
+  if (near && nearD > TUNE.caution) { x += (near.x - p.x) / nearD * 0.7; y += (near.feet - p.feet) / nearD * 0.7; }
+  p.turnIn -= dt;
+  if (p.turnIn < 0) { p.turnIn = 2.5 + Math.random() * 3; p.circling = -p.circling; }
+  const crowd = Math.hypot(crowdX, crowdY) || 1;
+  x += -crowdY / crowd * 0.55 * p.circling; y += crowdX / crowd * 0.55 * p.circling;
+  const wall = (at, size) => clamp(1 - (at - EDGE) / 140, 0, 1) - clamp(1 - (size - EDGE - at) / 140, 0, 1);
+  x += wall(p.x, ROOM_W) * 1.8 + (ROOM_W / 2 - p.x) / ROOM_W * 2;
+  y += wall(p.feet, ROOM_H) * 1.8 + (ROOM_H / 2 - p.feet) / ROOM_H * 2;
+  const length = Math.hypot(x, y);
+  return length < 0.25 ? [0, 0] : [x / Math.max(length, 1), y / Math.max(length, 1)];
+}
+
+// The healthiest triangle in reach, since a bite finishes any of them. Between equals,
+// one that is away from the others.
+function pickMeal() {
+  let best = null, bestScore = -Infinity;
+  for (const e of foes) {
+    const d = away(slime, e);
+    if (d > TUNE.grappleRange || e.x < 0 || e.feet < 10 || e.x > ROOM_W || e.feet > ROOM_H) continue;
+    const beside = foes.filter(o => o !== e && away(o, e) < 60).length;
+    const score = e.health / TUNE.enemyHealth * 2 - beside * 0.5 + d / TUNE.grappleRange * 0.5;
+    if (score > bestScore) { best = e; bestScore = score; }
+  }
+  return best;
+}
+
+function updateGrapple(dt) {
+  const p = slime, g = p.grapple, e = g.target;
+  g.t += dt;
+  const dx = e.x - p.x, dy = e.feet - 12 - p.y, d = Math.hypot(dx, dy) || 1;
+  p.coilX = p.mawX = dx / d; p.coilY = p.mawY = dy / d;
+  p.gazeX = p.mawX; p.gazeY = p.mawY;
+  if (g.phase === 'out') {
+    g.reach += TUNE.tongueSpeed * dt;
+    if (g.reach >= d) { g.phase = 'wind'; g.t = 0; e.caught = true; sound('latch'); }
+  }
+  if (g.phase === 'wind') {
+    p.wind = clamp(g.t / (TUNE.windTime || 0.01), 0, 1);
+    if (p.wind === 1) { g.phase = 'pull'; g.speed = 400; g.from = away(p, e) || 1; p.wind = 0; }
+  }
+  if (g.phase !== 'pull') {
+    p.mx *= Math.exp(-14 * dt); p.my *= Math.exp(-14 * dt);
+    return;
+  }
+  // He can't leave the room, so a triangle caught at the edge is dragged inside to meet him.
+  const drag = 1 - Math.exp(-18 * dt);
+  e.x += (clamp(e.x, EDGE, ROOM_W - EDGE) - e.x) * drag;
+  e.feet += (clamp(e.feet, EDGE + 14, ROOM_H - 12) - e.feet) * drag;
+  const far = away(p, e) || 0.01, fx = (e.x - p.x) / far, fy = (e.feet - p.feet) / far;
+  g.speed = Math.min(g.speed + TUNE.pullAccel * dt, TUNE.pullMaxSpeed);
+  p.mx = fx * g.speed; p.my = fy * g.speed;
+  p.gape = far < g.speed * 0.13;
+  const k = clamp(1 - far / g.from, 0, 1);
+  p.height = Math.max(p.height * Math.exp(-20 * dt), 4 * 16 * k * (1 - k));
+  if (far <= g.speed * dt + 6) bite(e, fx, fy, g.speed);
+}
+
+function bite(e, dx, dy, flight) {
+  const p = slime;
+  p.x = e.x; p.feet = e.feet;
+  foes.splice(foes.indexOf(e), 1);
+  p.grapple = null; p.cool = TUNE.grappleEvery; p.safe = Math.max(p.safe, 0.35);
+  p.mx = dx * flight * TUNE.flingKeep; p.my = dy * flight * TUNE.flingKeep;
+  swallow(p, e.slime);
+  touch(p, 'down', 700);
+  for (const o of foes) {
+    const d = away(o, p) || 1;
+    if (d < TUNE.shoveRange) { push(o, (o.x - p.x) / d, (o.feet - p.feet) / d, (TUNE.shoveRange - d) * 0.8 + 10); o.rest = 0.25; }
+  }
+  const healed = Math.max(Math.min(TUNE.mealHeal, TUNE.health - p.health), 0);
+  p.health += healed;
+  if (healed > 0) number(`+${healed}`, p.x, p.feet - 62, 24, COLORS.text);
+  totals.eaten++;
+  freeze = TUNE.hitStop; jolt = 1;
+  burst(p.x, p.feet - 14, shade(e.slime, MAIN), 14);
+  sound('eat', SLIMES.indexOf(e.slime));
+}
+
+// Spits at the closest triangle, aiming at where it is about to be.
+function spit() {
+  const p = slime;
+  let target = null, d = TUNE.spitRange;
+  for (const e of foes) if (away(p, e) < d) { target = e; d = away(p, e); }
+  if (!target) return;
+  const ahead = target.rest > 0 ? 0 : d / TUNE.spitSpeed * TUNE.enemySpeed * target.speed;
+  const dx = target.x + Math.cos(target.angle) * ahead - p.x, dy = target.feet + Math.sin(target.angle) * ahead - p.feet;
+  const length = Math.hypot(dx, dy) || 1;
+  p.aimX = dx / length; p.aimY = dy / length; p.aiming = 0.25;
+  spits.push({
+    x: p.x + p.aimX * 14, feet: p.feet + p.aimY * 14, dx: p.aimX, dy: p.aimY,
+    height: 20 + p.height, left: TUNE.spitRange * 1.25, slime: p.slime,
+  });
+  p.spitIn = TUNE.spitEvery; p.squashV += 2.5;
+  sound('spit');
+}
+
+function updateSpits(dt) {
+  for (const s of spits) {
+    const step = TUNE.spitSpeed * dt;
+    s.x += s.dx * step; s.feet += s.dy * step; s.left -= step;
+    s.height += (12 - s.height) * (1 - Math.exp(-6 * dt));
+    const hit = foes.find(e => !e.caught && away(e, s) < ENEMY_R + 6);
+    if (hit) { s.left = 0; hurtFoe(hit, TUNE.spitDamage, s.dx, s.dy); }
+    if (s.left <= 0) burst(s.x, s.feet - s.height, shade(s.slime, LIGHT), 3);
+  }
+  spits = spits.filter(s => s.left > 0);
+}
+
+function updatePlayer(dt) {
+  const p = slime;
+  p.t += dt; p.safe = Math.max(0, p.safe - dt);
+  p.health = Math.min(p.health, TUNE.health);   // the slider may have been lowered
+  p.rest = 0; p.gape = false; p.wind = 0;
+  p.aiming = Math.max(0, (p.aiming || 0) - dt);
+
+  if (p.act === 'down') {
+    p.rest = 0.42; p.gazeX = p.gazeY = 0;
+    p.mx *= Math.exp(-6 * dt); p.my *= Math.exp(-6 * dt); p.height *= Math.exp(-20 * dt);
+    if (p.t >= DOWN_TIME) { getUp(); return; }
+  } else {
+    totals.time += dt;
+    if (!p.grapple) {
+      p.cool = Math.max(0, p.cool - dt); p.spitIn = Math.max(0, p.spitIn - dt);
+      const meal = p.cool <= 0 ? pickMeal() : null;
+      if (meal) { p.grapple = { target: meal, phase: 'out', reach: 0, t: 0 }; sound('tongue'); }
+      else if (p.spitIn <= 0) spit();
+    }
+    if (p.grapple) updateGrapple(dt); else walk(dt);
+  }
+
+  const wasX = p.x, wasY = p.y;
+  p.x = clamp(p.x + p.mx * dt, EDGE, ROOM_W - EDGE);
+  p.feet = clamp(p.feet + p.my * dt, EDGE + 14, ROOM_H - 12);
+  p.y = p.feet - BLOB_R - p.height;
+  p.vx = clamp((p.x - wasX) / dt, -1800, 1800); p.vy = clamp((p.y - wasY) / dt, -1800, 1800);
+  if (p.height < 0.5) touch(p, 'down', 0);
+}
+
+// Hops along in the direction he is steering. A slide from a bite fades into it.
+function walk(dt) {
+  const p = slime, [x, y] = steer(dt);
+  const fast = Math.hypot(p.mx, p.my) > TUNE.moveSpeed * 1.2, ease = 1 - Math.exp(-(fast ? 5 : 9) * dt);
+  p.mx += (x * TUNE.moveSpeed - p.mx) * ease; p.my += (y * TUNE.moveSpeed - p.my) * ease;
+  const moving = Math.hypot(p.mx, p.my);
+  if (p.hopT > 0 || moving > 25) {
+    p.hopT += dt / TUNE.hopTime;
+    if (p.hopT >= 1) {
+      p.hopT = 0;
+      touch(p, 'down', TUNE.hopHeight * 16);
+      trail.push({ x: p.x, feet: p.feet, slime: p.slime, size: 0.7 + Math.random() * 0.5, life: 1 });
+      if (TUNE.hopHeight > 0) sound('step');
+    }
+  }
+  p.height = 4 * TUNE.hopHeight * p.hopT * (1 - p.hopT);
+  if (p.aiming > 0) { p.gazeX = p.aimX * 0.8; p.gazeY = p.aimY * 0.7; }
+  else { p.gazeX = p.mx / Math.max(moving, 60) * 0.7; p.gazeY = p.my / Math.max(moving, 60) * 0.5; }
+}
+
+// --- One step of the game --------------------------------------------------
+
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = 40 + Math.random() * 150;
+    bits.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.45, color });
+  }
+}
+
+function number(str, x, y, size, color) {
+  numbers.push({ str, x: x + Math.random() * 10 - 5, y, size, color, life: 0.9 });
+}
+
+function update(dt) {
+  jolt = Math.max(0, jolt - dt * 6);
+  for (const n of numbers) { n.y -= 60 * dt * n.life; n.life -= dt; }
+  numbers = numbers.filter(n => n.life > 0);
+  if (freeze > 0) { freeze -= dt; return; }
+  updatePlayer(dt);
+  updateFoes(dt);
+  updateSpits(dt);
+  updateSlime(slime, dt);
+  for (const t of trail) t.life -= dt / 2.5;
+  trail = trail.filter(t => t.life > 0);
+  for (const b of bits) { b.x += b.vx * dt; b.y += b.vy * dt; b.vx *= 1 - 4 * dt; b.vy *= 1 - 4 * dt; b.life -= dt; }
+  bits = bits.filter(b => b.life > 0);
+}
+
+// --- Drawing ---------------------------------------------------------------
+
+// The same every time for the same number, so the floor never changes.
+const scatter = n => { const s = Math.sin(n * 127.1) * 43758.5453; return s - Math.floor(s); };
+
+function drawFloor() {
+  ctx.fillStyle = COLORS.floor; ctx.fillRect(0, 0, ROOM_W, ROOM_H);
+  ctx.fillStyle = COLORS.speck;
+  for (let i = 0; i < 90; i++) {
+    ctx.beginPath();
+    ctx.ellipse(scatter(i) * ROOM_W, scatter(i + 0.3) * ROOM_H, 4 + 14 * scatter(i + 0.6), 2 + 5 * scatter(i + 0.6), 0, 0, 7);
+    ctx.fill();
+  }
+  ctx.lineWidth = 6; ctx.strokeStyle = COLORS.edge; ctx.strokeRect(0, 0, ROOM_W, ROOM_H);
+  for (const t of trail) {
+    ctx.beginPath(); ctx.ellipse(t.x, t.feet - 2, 17 * t.size, 7 * t.size, 0, 0, 7);
+    ctx.fillStyle = shade(t.slime, MAIN, 0.2 * t.life); ctx.fill();
+  }
+}
+
+function drawShadow(x, feet, size) {
+  ctx.beginPath(); ctx.ellipse(x, feet - 1, size, size * 0.38, 0, 0, 7);
+  ctx.fillStyle = COLORS.shadow; ctx.fill();
+}
+
+// A ring at his feet that fills up as the grapple recharges, and brightens when it's ready.
+function drawCooldown() {
+  const p = slime, ready = 1 - clamp(p.cool / (TUNE.grappleEvery || 0.01), 0, 1);
+  if (p.act === 'down' || p.grapple) return;
+  ctx.lineWidth = ready === 1 ? 3.5 : 2.5;
+  ctx.beginPath(); ctx.ellipse(p.x, p.feet - 2, 40, 17, 0, 0, 7);
+  ctx.strokeStyle = 'rgba(167, 176, 204, 0.22)'; ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(p.x, p.feet - 2, 40, 17, 0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ready);
+  ctx.strokeStyle = COLORS.tongue; ctx.globalAlpha = ready === 1 ? 1 : 0.6; ctx.stroke(); ctx.globalAlpha = 1;
+}
+
+function drawFoe(e) {
+  const size = ENEMY_R;
+  ctx.save();
+  ctx.translate(e.x, e.feet - 12 - (e.caught ? 0 : Math.abs(Math.sin(e.bob)) * 3)); ctx.rotate(e.angle);
+  ctx.beginPath(); ctx.moveTo(size * 1.1, 0); ctx.lineTo(-size * 0.85, -size * 0.9); ctx.lineTo(-size * 0.85, size * 0.9); ctx.closePath();
+  ctx.fillStyle = shade(e.slime, MAIN); ctx.fill();
+  if (e.flash > 0) { ctx.fillStyle = `rgba(255, 255, 255, ${0.9 * e.flash})`; ctx.fill(); }
+  ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.enemyEdge; ctx.stroke();
+  ctx.restore();
+  if (e.health < TUNE.enemyHealth) drawBar(e.x, e.feet - 36, 24, 3, e.health / TUNE.enemyHealth);
+}
+
+function drawBar(x, y, w, h, share) {
+  ctx.fillStyle = COLORS.bar; ctx.fillRect(x - w / 2 - 1, y - 1, w + 2, h + 2);
+  ctx.fillStyle = COLORS.text; ctx.fillRect(x - w / 2, y, w * clamp(share, 0, 1), h);
+}
+
+function drawTongue() {
+  const p = slime, g = p.grapple;
+  if (!g) return;
+  const x = g.phase === 'out' ? p.x + p.mawX * g.reach : g.target.x, y = g.phase === 'out' ? p.y + p.mawY * g.reach : g.target.feet - 12;
+  ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(x, y);
+  ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.strokeStyle = COLORS.tongue; ctx.stroke(); ctx.lineCap = 'butt';
+  ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fillStyle = COLORS.tongue; ctx.fill();
+}
+
+function drawHero() {
+  const p = slime;
+  drawTongue();
+  // Blinks while nothing can hurt him.
+  if (p.act !== 'down' && !p.grapple && p.safe > 0.35 && Math.floor(p.safe * 14) % 2) ctx.globalAlpha = 0.45;
+  drawSlime(p);
+  ctx.globalAlpha = 1;
+  if (p.act !== 'down') drawBar(p.x, p.y - 40, 44, 4, p.health / TUNE.health);
+}
+
+function text(str, x, y, size, color = COLORS.text, align = 'center', weight = 600) {
+  ctx.font = `${weight} ${size}px "Segoe UI", system-ui, sans-serif`;
+  ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.fillStyle = color; ctx.fillText(str, x, y);
+}
+
+function draw() {
+  const p = slime, scale = canvas.width / W;
+  ctx.setTransform(scale * ZOOM, 0, 0, scale * ZOOM, 0, 0);
+  ctx.save(); ctx.translate(TUNE.shake * jolt * Math.sin(jolt * 25), 0);
+  drawFloor();
+  drawCooldown();
+  for (const e of foes) drawShadow(e.x, e.feet, 14);
+  drawShadow(p.x, p.feet, 26 - p.height * 0.25);
+  // Whatever is lower on the screen is closer, so it goes on top.
+  let heroDrawn = false;
+  for (const e of foes.slice().sort((a, b) => a.feet - b.feet)) {
+    if (!heroDrawn && e.feet > p.feet && !e.caught) { drawHero(); heroDrawn = true; }
+    drawFoe(e);
+  }
+  if (!heroDrawn) drawHero();
+  for (const s of spits) {
+    drawShadow(s.x, s.feet, 5);
+    ctx.save(); ctx.translate(s.x, s.feet - s.height); ctx.rotate(Math.atan2(s.dy, s.dx));
+    ctx.beginPath(); ctx.ellipse(0, 0, 8, 5, 0, 0, 7);
+    ctx.fillStyle = shade(s.slime, MAIN); ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = PALE; ctx.stroke();
+    ctx.restore();
+  }
+  for (const b of bits) {
+    ctx.globalAlpha = clamp(b.life * 2.5, 0, 1);
+    ctx.fillStyle = b.color; ctx.fillRect(b.x - 2.5, b.y - 2.5, 5, 5);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  for (const n of numbers) {
+    const x = n.x * ZOOM, y = n.y * ZOOM;
+    ctx.globalAlpha = clamp(n.life * 3, 0, 1);
+    ctx.lineWidth = 5; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.bar;
+    ctx.font = `800 ${n.size}px "Segoe UI", system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.strokeText(n.str, x, y);
+    text(n.str, x, y, n.size, n.color, 'center', 800);
+  }
+  ctx.globalAlpha = 1;
+  drawHud();
+}
+
+const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+function drawHud() {
+  text(`Health ${Math.ceil(slime.health)} / ${TUNE.health}`, 24, 36, 24, COLORS.text, 'left');
+  text(clock(totals.time), W / 2, 36, 32);
+  text(`Eaten ${totals.eaten}     Popped ${totals.popped}${bestTime ? `     Longest ${clock(bestTime)}` : ''}`, W - 24, 36, 22, COLORS.dim, 'right');
+  if (muted) text('Sound off (M)', W - 24, 690, 18, COLORS.dim, 'right');
+  if (mode === 'play') return;
+  ctx.fillStyle = 'rgba(8, 10, 16, 0.72)'; ctx.fillRect(0, 0, W, H);
+  const title = mode === 'title';
+  text(title ? 'Blob Swarm' : 'Paused', W / 2, 200, 64);
+  const lines = title ? ['Triangles swarm in from every side. He moves, spits and grapples by himself.',
+    'Watch, and tune him with the sliders.',
+    'Pause: Space      Start over: R      Sound on or off: M      Show or hide the sliders: T'] : [];
+  lines.forEach((line, i) => text(line, W / 2, 290 + i * 36, 24, COLORS.dim, 'center', 400));
+  text(`Click or press Space to ${title ? 'start' : 'continue'}`, W / 2, 312 + lines.length * 36, 26, COLORS.tongue);
+}

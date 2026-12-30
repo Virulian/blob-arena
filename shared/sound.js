@@ -4,7 +4,7 @@
 
 let audio = null;          // made on the first key or click, because browsers require one
 let muted = false;
-try { muted = localStorage.getItem('blobBattlerMuted') === 'yes'; } catch {}
+try { muted = localStorage.getItem('blobDemosMuted') === 'yes'; } catch {}
 
 function makeAudio(ac) {
   const out = ac.createGain(), limit = ac.createDynamicsCompressor(), muffle = ac.createBiquadFilter();
@@ -91,6 +91,10 @@ const SOUNDS = {
   hurt(a) { tone(a, 'square', 330, 95, 0.24, 0.16); hiss(a, 1300, 300, 1, 0.18, 0.5); },
   over(a) { [392, 330, 262, 196].forEach((f, i) => tone(a, 'triangle', f, f * 0.94, i < 3 ? 0.2 : 0.6, 0.35, 0.2 + i * 0.19)); },
   wake(a) { tone(a, 'sine', 480, 1150, 0.09, 0.3); tone(a, 'sine', 700, 1500, 0.1, 0.25, 0.09); },
+  latch(a) { tone(a, 'sine', 950, 420, 0.06, 0.35); tone(a, 'triangle', 130, 300, 0.12, 0.2, 0.03); },
+  // A small wet flick, quiet because it happens all the time.
+  spit(a) { tone(a, 'sine', 620, 260, 0.06, 0.1); hiss(a, 1500, 700, 2, 0.04, 0.1); },
+  hit(a) { hiss(a, 1100, 500, 2, 0.05, 0.16); },
   // One soft footstep of a hop.
   step(a) { tone(a, 'sine', 240, 150, 0.06, 0.07); },
   // Body slam: the harder it is, the deeper and longer.
@@ -110,5 +114,18 @@ function sound(name, ...args) {
 
 function setMuted(on) {
   muted = on;
-  try { localStorage.setItem('blobBattlerMuted', on ? 'yes' : 'no'); } catch {}
+  try { localStorage.setItem('blobDemosMuted', on ? 'yes' : 'no'); } catch {}
 }
+
+// Follows the game every frame: volume, pausing and the dizzy warble.
+function updateSound(a) {
+  const paused = mode !== 'play', now = a.ac.currentTime;
+  if (paused !== a.paused) { a.paused = paused; if (paused) a.ac.suspend(); else a.ac.resume(); }
+  a.out.gain.setTargetAtTime(muted ? 0 : loudness(), now, 0.02);
+  a.voices.daze.gain.setTargetAtTime(0.07 * clamp(slime.dizzy / 0.3, 0, 1), now, 0.03);
+  a.voices.daze.pitch.setTargetAtTime(560 + 130 * Math.sin(slime.age * 12), now, 0.03);
+}
+
+// How sliders show their values.
+const px = v => `${v} px`, speed = v => `${v} px/s`, percent = v => `${Math.round(v * 100)}%`;
+const seconds = v => `${v.toFixed(2)} s`, plain = v => String(v);

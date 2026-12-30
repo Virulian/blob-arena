@@ -37,6 +37,49 @@ const TUNE = {
   shake: 3,                // how far the screen jolts
 };
 
+const SAVE_NAME = 'blobBattler';
+
+// key, label, lowest, highest, step, how to show it
+const SLIDERS = {
+  'General': [
+    ['gameSpeed', 'Game speed', 0.1, 4, 0.1, percent],
+    ['volume', 'Volume', 0, 1, 0.05, percent],
+  ],
+  'Walking': [
+    ['walkSpeed', 'Walking speed', 20, 400, 5, speed],
+    ['hopHeight', 'Hop height (0 = slide)', 0, 60, 1, px],
+    ['hopTime', 'Hop length', 0.15, 0.8, 0.01, seconds],
+    ['groupGap', 'Distance between groups', 250, 1200, 10, px],
+    ['groupMax', 'Biggest group', 1, 6, 1, plain],
+  ],
+  'His attack': [
+    ['attackEvery', 'Time between slams', 0.2, 3, 0.05, seconds],
+    ['windTime', 'Wind-up', 0.05, 1, 0.01, seconds],
+    ['slamDamage', 'Slam damage', 1, 50, 1, plain],
+    ['slamWidth', 'Slam width', 0, 200, 2, px],
+    ['knockback', 'Knockback', 0, 150, 2, px],
+    ['stagger', 'Stagger time', 0, 1.5, 0.05, seconds],
+    ['reach', 'Reach', 60, 200, 2, px],
+    ['health', 'Health', 10, 300, 5, plain],
+  ],
+  'Eating': [
+    ['eatTime', 'Time per meal', 0.2, 2, 0.05, seconds],
+    ['mealHeal', 'Health per meal', 0, 50, 1, plain],
+  ],
+  'Triangles': [
+    ['enemyHealth', 'Health', 1, 200, 1, plain],
+    ['enemyDamage', 'Stab damage', 0, 50, 1, plain],
+    ['enemyAttackEvery', 'Rest between stabs', 0.1, 5, 0.1, seconds],
+    ['enemyWind', 'Warning before a stab', 0.05, 1.5, 0.05, seconds],
+    ['enemySpeed', 'Walking speed', 10, 300, 5, speed],
+  ],
+  'Impact and luck': [
+    ['timingLuck', 'Timing luck', 0, 0.6, 0.05, percent],
+    ['hitStop', 'Freeze on a hit', 0, 0.25, 0.01, seconds],
+    ['shake', 'Screen shake', 0, 15, 0.5, px],
+  ],
+};
+
 const W = 1280, H = 720, ZOOM = 2;              // the canvas, and how much the world is magnified
 const VIEW_W = W / ZOOM, VIEW_H = H / ZOOM;     // so this much of the world fits on screen
 const GROUND = 292, ENEMY_R = 17, STEP = 1 / 120;
@@ -435,13 +478,4 @@ function drawHud() {
     'Pause: Space      Start over: R      Sound on or off: M      Show or hide the sliders: T'] : [];
   lines.forEach((line, i) => text(line, W / 2, 310 + i * 36, 24, COLORS.dim, 'center', 400));
   text(`Click or press Space to ${title ? 'start' : 'continue'}`, W / 2, 322 + lines.length * 36, 26, COLORS.tongue);
-}
-
-// Follows the game every frame: volume, pausing and the dizzy warble.
-function updateSound(a) {
-  const paused = mode !== 'play', now = a.ac.currentTime;
-  if (paused !== a.paused) { a.paused = paused; if (paused) a.ac.suspend(); else a.ac.resume(); }
-  a.out.gain.setTargetAtTime(muted ? 0 : loudness(), now, 0.02);
-  a.voices.daze.gain.setTargetAtTime(0.07 * clamp(slime.dizzy / 0.3, 0, 1), now, 0.03);
-  a.voices.daze.pitch.setTargetAtTime(560 + 130 * Math.sin(slime.age * 12), now, 0.03);
 }
