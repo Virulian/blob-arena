@@ -74,7 +74,7 @@ const TUNE = {
   wallJumpScale: 0.75,     // wall jump height as a share of a ground jump (0 turns it off)
   wallJumpPush: 450,       // sideways speed away from the wall
   wallStickTime: 0.25,     // how long the blob sticks to a side wall it hits in the air
-  wallSlideSpeed: 120,     // how fast it slides down after that
+  wallSlideTime: 0.8,      // then it slides, faster and faster, reaching freefall after this long
   grappleRange: 480,
   grappleAimHelp: 45,      // how close the aim must pass to an enemy to lock on
   grappleHookSpeed: 6000,
@@ -414,10 +414,13 @@ function updatePlayer(dt) {
     p.vy = Math.min(p.vy + p.jump.gravity * dt, 0);
     if (p.vy === 0) p.jump = null;
   } else if (p.cling && p.vy >= 0) {
-    // On the wall: any fall stops quickly, then after a moment the blob slides down.
+    // On the wall: any fall stops quickly, then the grip fades until gravity has it all.
     p.stuck += dt;
     if (p.stuck < TUNE.wallStickTime) p.vy *= Math.exp(-40 * dt);
-    else p.vy += (TUNE.wallSlideSpeed - p.vy) * (1 - Math.exp(-12 * dt));
+    else {
+      const slip = clamp((p.stuck - TUNE.wallStickTime) / (TUNE.wallSlideTime || 0.01), 0, 1);
+      p.vy = Math.min(p.vy + TUNE.gravity * slip * dt, 1400);
+    }
     touch(p, p.cling < 0 ? 'left' : 'right', 0);
   } else {
     p.vy = Math.min(p.vy + TUNE.gravity * dt, 1400);
@@ -812,7 +815,7 @@ const SLIDERS = {
     ['wallJumpScale', 'Wall jump (0 = off)', 0, 1.5, 0.05, percent],
     ['wallJumpPush', 'Wall jump push', 100, 1200, 10, speed],
     ['wallStickTime', 'Wall stick time', 0, 1.5, 0.05, seconds],
-    ['wallSlideSpeed', 'Wall slide speed', 0, 1400, 20, speed],
+    ['wallSlideTime', 'Slide until freefall', 0, 3, 0.05, seconds],
     ['gravity', 'Gravity (low = floaty)', 600, 5000, 50, plain],
   ],
   'Aiming': [
