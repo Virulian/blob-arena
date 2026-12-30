@@ -88,10 +88,11 @@ const TUNE = {
   flingFade: 4,            // how quickly a fling loses speed in the air (0 = not at all)
   restFlatten: 0.3,        // how much the blob flattens against a surface it rests on
   hitFlatten: 1,           // how hard it splats when it hits one
+  fallFlatten: 1,          // extra pancake after a long fall (not one down a wall)
   lean: 1,                 // how far it leans into its movement, and stretches when it flies
   wobble: 1,               // how much its surface ripples after being disturbed
   dizzyTime: 1.5,          // how long its eyes spin after falling off a wall slide onto the floor
-  biteTime: 0.13,          // how long before and after a bite the mouth gapes (0 = no mouth)
+  biteTime: 0.13,          // how long before and after a bite the jaws are open (0 = no jaws)
   snoozeAfter: 5,          // seconds without any input until it falls asleep
   wakeHop: 30,             // height of the startled hop when it wakes up
   health: 3,
@@ -124,7 +125,6 @@ const COLORS = {
   sky: '#141823', platform: '#39415a', platformTop: '#8d99bd',
   blob: '#7fe3ff', blobEdge: '#e4f9ff', ink: '#0d1220',
   enemy: '#33254f', enemyEdge: '#f4ecff',
-  tooth: '#f6f1da', void: '#020205',
   tongue: '#ffd9a0', text: '#eef2ff', dim: '#a7b0cc',
 };
 
@@ -171,6 +171,7 @@ function reset() {
     blinkIn: 3,                        // seconds until the next blink is over
     maw: 0, mawX: 1, mawY: 0,          // how far the mouth is open, and which way it faces
     bite: 0,                           // seconds the mouth stays open after eating
+    dent: 0, dentV: 0,                 // springy: how far the middle has caved in after a heavy landing
     squash: 0, squashV: 0,   // springy: positive is flat and wide, negative is tall
   };
   enemies = []; bits = [];
@@ -213,6 +214,9 @@ function updateShape(p, dt) {
   const ease = 1 - Math.exp(-14 * dt);
   p.trail.x += (p.vx / fast * pull - p.trail.x) * ease;
   p.trail.y += (p.vy / fast * pull - p.trail.y) * ease;
+
+  p.dentV += (-p.dent * 300 - p.dentV * 16) * dt;
+  p.dent = clamp(p.dent + p.dentV * dt, -0.3, 1);
 
   p.ripple = clamp(p.ripple + Math.abs(change) / 9000, 0, 0.14) * Math.exp(-5 * dt);
 
@@ -284,6 +288,17 @@ function windUp(p, x, y) {
   return [x + p.coilX * short - p.coilY * beside, y + p.coilY * short + p.coilX * beside];
 }
 
+// Sinks the middle of the top, and pushes that slime up into a hump on either side.
+function caveIn(points, dent) {
+  const xs = points.map(q => q[0]), ys = points.map(q => q[1]);
+  const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+  for (const q of points) {
+    const across = (q[0] - left) / (right - left) * 2 - 1, high = (bottom - q[1]) / (bottom - top);
+    const middle = Math.exp(-((across / 0.35) ** 2)), side = Math.exp(-(((Math.abs(across) - 0.55) / 0.3) ** 2));
+    q[1] += dent * (0.6 * (bottom - top) * high * middle - 7 * Math.min(high * 2, 1) * side);
+  }
+}
+
 // Outline of the blob around its center, plus how far to shift it so that the
 // flattened sides sit exactly on their surfaces.
 function blobShape(p) {
@@ -330,6 +345,7 @@ function blobShape(p) {
     }
     points.push([x, y]);
   }
+  if (Math.abs(p.dent) > 0.01) caveIn(points, p.dent);
   return { points, shift, wide, tall, tilt };
 }
 
@@ -529,6 +545,10 @@ function movePlayer(p, dt) {
       if (plat === p.dropFrom) continue;
       if (isOver(p, plat) && oldFeet <= plat.y + 0.5 && p.y + BLOB_R >= plat.y) {
         touch(p, 'down', p.vy);
+        // Faster than a full jump comes down: pancake, up to the most at top falling speed.
+        const normal = jumpSpeed(1);
+        const heavy = p.tumbling ? 0 : clamp((p.vy - normal) / (1400 - normal), 0, 1) * TUNE.fallFlatten;
+        p.squashV += 24 * heavy; p.dentV += 30 * heavy;
         p.y = plat.y - BLOB_R; p.vy = 0; p.ground = plat; p.dropFrom = null;
         if (p.tumbling) { p.dizzy = TUNE.dizzyTime; p.tumbling = false; }
         break;
@@ -758,11 +778,10 @@ function isInside(outline, x, y) {
   return inside;
 }
 
-// Where to draw the eyes. If either would poke out of the body, both move toward its
-// middle together, so they stay the same distance apart.
-function fitEyes(eyes, outline, angle) {
-  const cx = outline.reduce((sum, p) => sum + p[0], 0) / outline.length - (eyes[0][0] + eyes[1][0]) / 2;
-  const cy = outline.reduce((sum, p) => sum + p[1], 0) / outline.length - (eyes[0][1] + eyes[1][1]) / 2;
+// Where to draw the eyes. If either would poke out of the body, both move toward a safe
+// spot together, so they stay the same distance apart.
+function fitEyes(eyes, outline, angle, safe) {
+  const cx = safe[0] - (eyes[0][0] + eyes[1][0]) / 2, cy = safe[1] - (eyes[0][1] + eyes[1][1]) / 2;
   const far = Math.hypot(cx, cy) || 1, cos = Math.cos(angle), sin = Math.sin(angle);
   const rim = [0, 1, 2, 3, 4, 5, 6, 7].map(i => {
     const a = i * Math.PI / 4, x = Math.cos(a) * (EYE_W + 2.5), y = Math.sin(a) * (EYE_H + 2.5);
@@ -779,25 +798,35 @@ function fitEyes(eyes, outline, angle) {
 function drawBlob() {
   const p = player;
   if (p.safe > 0.3 && Math.floor(p.safe * 12) % 2) ctx.globalAlpha = 0.35;
-  const { points, shift, wide, tall, tilt } = blobShape(p);
+  const { points: body, shift, wide, tall, tilt } = blobShape(p);
+  // Open jaws are bigger than the blob, so keep them out of the floor and walls.
+  const points = p.maw <= 0 ? body : openJaws(p, body).map(([x, y]) => [
+    clamp(x, -p.x - shift.x, W - p.x - shift.x), Math.min(y, PLATFORMS[0].y - p.y - shift.y)]);
   ctx.save();
   ctx.translate(p.x + shift.x, p.y + shift.y);
   ctx.beginPath();
   for (const [x, y] of points) ctx.lineTo(x, y);
   ctx.closePath();
   ctx.fillStyle = COLORS.blob; ctx.fill();
-  ctx.lineWidth = 3; ctx.strokeStyle = COLORS.blobEdge; ctx.stroke();
+  ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.blobEdge; ctx.stroke();
 
   const cos = Math.cos(p.roll), sin = Math.sin(p.roll);
   // Facing sideways brings the eyes closer together, as if the head had turned. Not while
   // wound up for a grapple, which already squeezes them.
+  const dent = Math.max(p.dent, 0);   // a heavy landing throws one eye to each side
   const spread = 8 * (1 - 0.25 * Math.abs(p.lookX) * (1 - p.coil));
-  const eyeTilt = p.roll + p.lean * 0.6;
+  const eyeTilt = p.roll + p.lean * 0.6, flip = p.mawX < 0 ? -1 : 1;
+  // Normally the middle of the body. With the jaws open that is the gap between them, so
+  // the eyes go up and back instead, onto the upper jaw.
+  const jaw = clamp(p.maw * 3, 0, 1), middle = [0, 1].map(k => body.reduce((sum, q) => sum + q[k], 0) / body.length);
+  const onJaw = (back, up) => [-p.mawX * back + p.mawY * flip * up, -p.mawY * back - p.mawX * flip * up];
+  const mix = ([x1, y1], [x2, y2]) => [lerp(x1, x2, jaw), lerp(y1, y2, jaw)];
   const eyes = fitEyes([-1, 1].map(side => {
-    const ex = side * spread + p.lookX * 15, ey = p.lookY * 8 - BLOB_R * 0.15;
+    const ex = side * (spread + 9 * dent) + p.lookX * 15 * (1 - dent), ey = p.lookY * 8 - BLOB_R * 0.15;
     const rx = ex * cos - ey * sin, ry = ex * sin + ey * cos;
-    return windUp(p, rx * wide + tilt(ry), ry * tall);
-  }), points, eyeTilt);
+    const [jx, jy] = onJaw(4, 18);
+    return mix(windUp(p, rx * wide + tilt(ry), ry * tall), [jx + side * 6.5, jy]);
+  }), points, eyeTilt, mix(middle, onJaw(13, 7)));
   if (p.dizzy > 0) {
     // Spinning spirals, which shrink back into normal eyes at the end.
     const apart = Math.hypot(eyes[0][0] - eyes[1][0], eyes[0][1] - eyes[1][1]);
@@ -836,70 +865,49 @@ function drawBlob() {
   ctx.globalAlpha = 1;
 }
 
-// A pit of black ringed with uneven teeth and strung with slime, far too big for the blob.
-// Drawn facing right, then turned toward the target. The meal goes over the black but
-// behind the teeth.
-const TEETH = [7, 13, 21, 14, 9, 6, 8, 16, 23, 12, 8, 6];   // lengths, around the rim from the front
-function drawMaw() {
-  const p = player, o = p.maw;
-  if (o <= 0) return;
-  const long = 5 + 19 * o, wide = 2 + 32 * o, flip = p.mawX < 0 ? -1 : 1;
-  const rim = (a, grow) => {
-    const r = 1 + 0.05 * Math.sin(a * 5 + time * 40) * o;
-    return [Math.cos(a) * (long + grow) * r, Math.sin(a) * (wide + grow) * r];
+// Opens the outline into a pair of jaws facing the target. The teeth are the body itself,
+// pulled into soft peaks, and the two rows fit between each other when they close.
+function openJaws(p, outline) {
+  const o = p.maw, angle = Math.atan2(p.mawY, p.mawX), flip = p.mawX < 0 ? -1 : 1;
+  const cos = Math.cos(angle), sin = Math.sin(angle), turn = Math.PI * 2;
+  // The outline as distances around the blob, starting from the front.
+  const around = outline.map(([x, y]) => {
+    const along = x * cos + y * sin, across = (y * cos - x * sin) * flip;
+    return [(Math.atan2(across, along) + turn) % turn, Math.hypot(along, across)];
+  }).sort((m, n) => m[0] - n[0]);
+  const reach = a => {
+    const i = around.findIndex(q => q[0] >= a), next = around[Math.max(i, 0)], prev = around.at(i < 0 ? -1 : i - 1);
+    const gap = (next[0] - prev[0] + turn) % turn || 1;
+    // Rounder and bigger than the stretched shape it flies in, so both jaws are plump.
+    return lerp(lerp(prev[1], next[1], (a - prev[0] + turn) % turn / gap), BLOB_R * 1.35, 0.8 * o);
   };
-  const ring = grow => {
-    ctx.beginPath();
-    for (let i = 0; i < 48; i++) ctx.lineTo(...rim(i / 48 * Math.PI * 2, grow));
-    ctx.closePath();
+  const gape = 0.75 * o, jaws = [];
+  for (let i = 0; i <= 48; i++) {
+    const a = i / 48 * turn, r = reach(a % turn), at = gape + a * (1 - gape * 2 / turn);
+    jaws.push([Math.cos(at) * r, Math.sin(at) * r]);
+  }
+  const lip = reach(0), hinge = lerp(lip, -5, clamp(o * 2, 0, 1));
+  const row = (side, start) => {
+    const lx = Math.cos(gape) * lip, ly = Math.sin(gape) * lip * side, points = [];
+    const length = Math.hypot(lx - hinge, ly) || 1, nx = ly / length, ny = -(lx - hinge) / length;
+    [10, 9, 7].forEach((size, tooth) => {
+      for (let i = 0; i <= 8; i++) {
+        const t = start + (tooth + i / 8) * 0.27, peak = size * o * Math.sin(i / 8 * Math.PI) ** 1.4 * side;
+        points.push([lerp(lx, hinge, t) + nx * peak, lerp(ly, 0, t) + ny * peak]);
+      }
+    });
+    return points;
   };
-  ctx.save();
-  ctx.beginPath(); ctx.rect(0, 0, W, PLATFORMS[0].y); ctx.clip();   // never through the floor
-  ctx.translate(p.x + p.mawX * 13 * o, p.y + p.mawY * 13 * o);
-  ctx.rotate(Math.atan2(p.mawY, p.mawX)); ctx.scale(1, flip);
+  jaws.push(...row(-1, 0.02), [hinge, 0], ...row(1, 0.14).reverse());
+  return jaws.map(([x, y]) => [x * cos - y * flip * sin, x * sin + y * flip * cos]);
+}
 
-  ring(6); ctx.fillStyle = COLORS.blob; ctx.fill();
-  ctx.lineWidth = 3; ctx.strokeStyle = COLORS.blobEdge; ctx.stroke();
-  ring(0); ctx.fillStyle = COLORS.void; ctx.fill();
-
-  ctx.save();
-  if (p.bite > 0) {
-    // Swallowed: spinning away into the dark.
-    const left = p.bite / TUNE.biteTime;
-    ctx.rotate(left * 5); trianglePath(ENEMY_R * 0.8 * left, 0); paintEnemy();
-  } else if (grapple) {
-    const e = grapple.target, d = dist(e, p);
-    ctx.translate(Math.max(d - 13 * o, 0), 0); ctx.scale(1, flip);
-    ctx.rotate(-Math.atan2(p.mawY, p.mawX)); ctx.scale(e.dir, 1);
-    trianglePath(ENEMY_R * clamp(d / 70, 0.8, 1), 0); paintEnemy();
-  }
-  ctx.restore();
-
-  const tips = TEETH.map((size, i) => {
-    const a = (i + 0.5) / TEETH.length * Math.PI * 2, half = 0.2;
-    const [x1, y1] = rim(a - half, 1), [x2, y2] = rim(a + half, 1), [mx, my] = rim(a, 0);
-    const len = size * o, m = Math.hypot(mx, my) || 1;
-    const tip = [mx - mx / m * len, my - my / m * len];
-    ctx.beginPath(); ctx.moveTo(x1, y1);
-    ctx.quadraticCurveTo((x1 + tip[0]) / 2 + 1, (y1 + tip[1]) / 2, ...tip);
-    ctx.quadraticCurveTo((x2 + tip[0]) / 2 + 1, (y2 + tip[1]) / 2, x2, y2);
-    ctx.closePath();
-    ctx.fillStyle = COLORS.tooth; ctx.fill();
-    ctx.lineWidth = 1; ctx.strokeStyle = COLORS.void; ctx.stroke();
-    return tip;
-  });
-
-  // Slime: strings between the upper and lower teeth, and beads hanging from the tips.
-  ctx.strokeStyle = ctx.fillStyle = COLORS.blob; ctx.lineCap = 'round';
-  for (const [top, bottom, thick] of [[9, 1, 1.6], [7, 3, 2.2]]) {
-    const [x1, y1] = tips[top], [x2, y2] = tips[bottom], sway = -5 - 3 * Math.sin(time * 30 + top);
-    ctx.globalAlpha = 0.85; ctx.lineWidth = thick * o;
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.quadraticCurveTo((x1 + x2) / 2 + sway, (y1 + y2) / 2, x2, y2); ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
-  tips.forEach(([x, y], i) => {
-    if (i % 2) { ctx.beginPath(); ctx.ellipse(x, y + 1.5 * o, 1.6 * o, 2.8 * o, 0, 0, 7); ctx.fill(); }
-  });
+// Just swallowed: shrinking away between the closing jaws.
+function drawMeal() {
+  const p = player, left = p.bite / TUNE.biteTime;
+  if (p.bite <= 0) return;
+  ctx.save(); ctx.translate(p.x + p.mawX * 14 * left, p.y + p.mawY * 14 * left); ctx.rotate(left * 4);
+  trianglePath(ENEMY_R * 0.9 * left, 0); paintEnemy();
   ctx.restore();
 }
 
@@ -963,7 +971,6 @@ function drawWorld() {
   }
 
   for (const e of enemies) {
-    if (e.caught && player.maw > 0) continue;   // the mouth draws its own meal
     ctx.save(); ctx.translate(e.x, e.y); ctx.scale(e.dir, 1);
     trianglePath(ENEMY_R, e.alert * 0.5); paintEnemy();
     ctx.restore();
@@ -981,8 +988,8 @@ function drawWorld() {
     ctx.lineCap = 'butt';
   }
 
+  drawMeal();
   drawBlob();
-  drawMaw();
   drawMood();
 
   for (const b of bits) {
@@ -1068,9 +1075,10 @@ const SLIDERS = {
   'Blob': [
     ['restFlatten', 'Flatten when resting', 0, 0.5, 0.05, percent],
     ['hitFlatten', 'Splat on impact', 0, 2, 0.1, percent],
+    ['fallFlatten', 'Splat after a long fall', 0, 2, 0.1, percent],
     ['lean', 'Lean and stretch', 0, 2, 0.1, percent],
     ['wobble', 'Wobble', 0, 2, 0.1, percent],
-    ['biteTime', 'Scary bite (0 = off)', 0, 0.6, 0.01, seconds],
+    ['biteTime', 'Bite (0 = off)', 0, 0.6, 0.01, seconds],
     ['snoozeAfter', 'Snooze after', 1, 30, 0.5, seconds],
     ['wakeHop', 'Startled hop', 0, 150, 5, px],
     ['dizzyTime', 'Dizzy after a wall fall', 0, 5, 0.1, seconds],
