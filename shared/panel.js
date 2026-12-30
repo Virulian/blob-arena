@@ -73,7 +73,7 @@ document.getElementById('resetAll').addEventListener('click', () => {
 // After a mouse click in the panel, hand the keyboard straight back to the game.
 addEventListener('pointerup', () => setTimeout(() => {
   const el = document.activeElement;
-  if (panel.contains(el) && el !== copyText) el.blur();
+  if (el?.closest('#panel, #shop') && el !== copyText) el.blur();
 }));
 document.getElementById('leave').addEventListener('click', togglePanel);
 
@@ -82,7 +82,7 @@ document.getElementById('leave').addEventListener('click', togglePanel);
 function togglePanel() { panel.hidden = !panel.hidden; resize(); }
 
 const menu = document.getElementById('menu');   // back to the hub, only shown when not playing
-const inPanel = e => e.target instanceof Element && panel.contains(e.target);
+const inPanel = e => e.target instanceof Element && Boolean(e.target.closest('#panel, #shop'));   // some games have a shop
 
 addEventListener('keydown', e => {
   if (inPanel(e) && e.code !== 'KeyT') return;   // the keyboard is adjusting a slider

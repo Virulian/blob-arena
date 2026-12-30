@@ -35,6 +35,11 @@ const TUNE = {
   enemyHealth: 18,
   enemyDamage: 12,
   enemySpeed: 125,
+  // Goo, the money (upgrades and their prices are in shop.js)
+  gooPop: 1,
+  gooEat: 3,
+  priceScale: 1,           // 0 makes every upgrade free
+  priceGrowth: 1.5,        // each level costs this many times the one before
   // Impact
   hitStop: 0.04,           // everything freezes this long on a bite
   shake: 3,
@@ -79,6 +84,12 @@ const SLIDERS = {
     ['enemyDamage', 'Damage', 0, 50, 1, plain],
     ['enemySpeed', 'Speed', 10, 250, 2, speed],
   ],
+  'Goo': [
+    ['gooPop', 'For popping one', 0, 20, 1, plain],
+    ['gooEat', 'For eating one', 0, 50, 1, plain],
+    ['priceScale', 'Prices (0 = free)', 0, 3, 0.1, percent],
+    ['priceGrowth', 'Price rise per level', 1, 3, 0.05, v => `x ${v.toFixed(2)}`],
+  ],
   'Impact': [
     ['hitStop', 'Freeze on a bite', 0, 0.25, 0.01, seconds],
     ['shake', 'Screen shake', 0, 15, 0.5, px],
@@ -92,7 +103,7 @@ const DOWN_TIME = 2.4;                          // how long he lies there after 
 
 const COLORS = {
   floor: '#1a2030', speck: '#232b40', edge: '#39415a', shadow: 'rgba(5, 7, 12, 0.45)',
-  enemyEdge: '#f4ecff', tongue: '#ffd9a0', text: '#eef2ff', dim: '#a7b0cc', bar: '#0b0d12',
+  enemyEdge: '#f4ecff', tongue: '#ffd9a0', text: '#eef2ff', goo: '#ffe27a', dim: '#a7b0cc', bar: '#0b0d12',
 };
 
 const canvas = document.getElementById('c');
@@ -104,9 +115,10 @@ let slime, foes, spits, trail, bits, numbers, spawnIn, freeze, jolt, totals, bes
 // The slime's place on the floor is (x, feet). His middle, slime.y, is above that by his
 // own size and the height of his hop. Everything measures distances along the floor.
 function reset() {
+  applyUpgrades();
   slime = makeSlime(ROOM_W / 2, ROOM_H / 2, 1e4);
   Object.assign(slime, {
-    health: TUNE.health, feet: ROOM_H / 2, height: 0, mx: 0, my: 0,   // mx, my: speed along the floor
+    health: now.health, feet: ROOM_H / 2, height: 0, mx: 0, my: 0,   // mx, my: speed along the floor
     hopT: 0, circling: 1, turnIn: 3,
     cool: 1, spitIn: 0.5, safe: 0,
     act: null, t: 0, grapple: null,
@@ -136,8 +148,8 @@ function updateFoes(dt) {
   const p = slime, down = p.act === 'down';
   spawnIn -= dt;
   if (spawnIn <= 0 && !down) {
-    spawnIn = TUNE.spawnEvery * (0.7 + Math.random() * 0.6);
-    if (foes.length < TUNE.maxEnemies) spawn();
+    spawnIn = now.spawnEvery * (0.7 + Math.random() * 0.6);
+    if (foes.length < now.maxEnemies) spawn();
   }
   for (const e of foes) {
     e.flash = Math.max(0, e.flash - dt * 7);
@@ -171,6 +183,7 @@ function hurtFoe(e, damage, dx, dy) {
   if (e.health > 0) { sound('hit'); return; }
   foes.splice(foes.indexOf(e), 1);
   totals.popped++;
+  earn(TUNE.gooPop, e.x, e.feet - 34);
   burst(e.x, e.feet - 12, shade(e.slime, MAIN), 10);
   sound('ko');
 }
@@ -249,7 +262,8 @@ function updateGrapple(dt) {
     if (g.reach >= d) { g.phase = 'wind'; g.t = 0; e.caught = true; sound('latch'); }
   }
   if (g.phase === 'wind') {
-    p.wind = clamp(g.t / (TUNE.windTime || 0.01), 0, 1);
+    const time = TUNE.windTime / (g.chain > 1 ? 2 : 1);   // quicker within a chain
+    p.wind = clamp(g.t / (time || 0.01), 0, 1);
     if (p.wind === 1) { g.phase = 'pull'; g.speed = 400; g.from = away(p, e) || 1; p.wind = 0; }
   }
   if (g.phase !== 'pull') {
@@ -270,10 +284,10 @@ function updateGrapple(dt) {
 }
 
 function bite(e, dx, dy, flight) {
-  const p = slime;
+  const p = slime, chain = p.grapple.chain;
   p.x = e.x; p.feet = e.feet;
   foes.splice(foes.indexOf(e), 1);
-  p.grapple = null; p.cool = TUNE.grappleEvery; p.safe = Math.max(p.safe, 0.35);
+  p.grapple = null; p.cool = now.grappleEvery; p.safe = Math.max(p.safe, 0.35);
   p.mx = dx * flight * TUNE.flingKeep; p.my = dy * flight * TUNE.flingKeep;
   swallow(p, e.slime);
   touch(p, 'down', 700);
@@ -281,13 +295,20 @@ function bite(e, dx, dy, flight) {
     const d = away(o, p) || 1;
     if (d < TUNE.shoveRange) { push(o, (o.x - p.x) / d, (o.feet - p.feet) / d, (TUNE.shoveRange - d) * 0.8 + 10); o.rest = 0.25; }
   }
-  const healed = Math.max(Math.min(TUNE.mealHeal, TUNE.health - p.health), 0);
+  const healed = Math.max(Math.min(now.mealHeal, now.health - p.health), 0);
   p.health += healed;
-  if (healed > 0) number(`+${healed}`, p.x, p.feet - 62, 24, COLORS.text);
+  if (healed > 0) number(`+${healed} health`, p.x, p.feet - 88, 20, COLORS.text);
   totals.eaten++;
+  earn(TUNE.gooEat, p.x + 34, p.feet - 44);
   freeze = TUNE.hitStop; jolt = 1;
   burst(p.x, p.feet - 14, shade(e.slime, MAIN), 14);
   sound('eat', SLIMES.indexOf(e.slime));
+  const next = Math.random() < now.chain ? pickMeal() : null;
+  if (next) {
+    p.grapple = { target: next, phase: 'out', reach: 0, t: 0, chain: chain + 1 };
+    number(`Chain x${chain + 1}`, p.x, p.feet - 110, 24, COLORS.tongue);
+    sound('tongue');
+  }
 }
 
 // Spits at the closest triangle, aiming at where it is about to be.
@@ -302,9 +323,9 @@ function spit() {
   p.aimX = dx / length; p.aimY = dy / length; p.aiming = 0.25;
   spits.push({
     x: p.x + p.aimX * 14, feet: p.feet + p.aimY * 14, dx: p.aimX, dy: p.aimY,
-    height: 20 + p.height, left: TUNE.spitRange * 1.25, slime: p.slime,
+    height: 20 + p.height, left: TUNE.spitRange * 1.25, damage: now.spitDamage, slime: p.slime,
   });
-  p.spitIn = TUNE.spitEvery; p.squashV += 2.5;
+  p.spitIn = now.spitEvery; p.squashV += 2.5;
   sound('spit');
 }
 
@@ -314,7 +335,12 @@ function updateSpits(dt) {
     s.x += s.dx * step; s.feet += s.dy * step; s.left -= step;
     s.height += (12 - s.height) * (1 - Math.exp(-6 * dt));
     const hit = foes.find(e => !e.caught && away(e, s) < ENEMY_R + 6);
-    if (hit) { s.left = 0; hurtFoe(hit, TUNE.spitDamage, s.dx, s.dy); }
+    if (hit) {   // damage left over after a pop flies on to the next one
+      const used = Math.min(s.damage, hit.health);
+      s.damage -= used;
+      if (s.damage < 0.01) s.left = 0;
+      hurtFoe(hit, used, s.dx, s.dy);
+    }
     if (s.left <= 0) burst(s.x, s.feet - s.height, shade(s.slime, LIGHT), 3);
   }
   spits = spits.filter(s => s.left > 0);
@@ -323,7 +349,7 @@ function updateSpits(dt) {
 function updatePlayer(dt) {
   const p = slime;
   p.t += dt; p.safe = Math.max(0, p.safe - dt);
-  p.health = Math.min(p.health, TUNE.health);   // the slider may have been lowered
+  p.health = Math.min(p.health, now.health);   // the slider may have been lowered
   p.rest = 0; p.gape = false; p.wind = 0;
   p.aiming = Math.max(0, (p.aiming || 0) - dt);
 
@@ -336,7 +362,7 @@ function updatePlayer(dt) {
     if (!p.grapple) {
       p.cool = Math.max(0, p.cool - dt); p.spitIn = Math.max(0, p.spitIn - dt);
       const meal = p.cool <= 0 ? pickMeal() : null;
-      if (meal) { p.grapple = { target: meal, phase: 'out', reach: 0, t: 0 }; sound('tongue'); }
+      if (meal) { p.grapple = { target: meal, phase: 'out', reach: 0, t: 0, chain: 1 }; sound('tongue'); }
       else if (p.spitIn <= 0) spit();
     }
     if (p.grapple) updateGrapple(dt); else walk(dt);
@@ -379,11 +405,12 @@ function burst(x, y, color, n) {
   }
 }
 
-function number(str, x, y, size, color) {
-  numbers.push({ str, x: x + Math.random() * 10 - 5, y, size, color, life: 0.9 });
+function number(str, x, y, size, color, drop = false) {   // drop: with a drop of goo in front
+  numbers.push({ str, drop, x: x + Math.random() * 10 - 5, y, size, color, life: 0.9 });
 }
 
 function update(dt) {
+  applyUpgrades();   // every step, so the sliders work right away
   jolt = Math.max(0, jolt - dt * 6);
   for (const n of numbers) { n.y -= 60 * dt * n.life; n.life -= dt; }
   numbers = numbers.filter(n => n.life > 0);
@@ -425,7 +452,7 @@ function drawShadow(x, feet, size) {
 
 // A ring at his feet that fills up as the grapple recharges, and brightens when it's ready.
 function drawCooldown() {
-  const p = slime, ready = 1 - clamp(p.cool / (TUNE.grappleEvery || 0.01), 0, 1);
+  const p = slime, ready = 1 - clamp(p.cool / (now.grappleEvery || 0.01), 0, 1);
   if (p.act === 'down' || p.grapple) return;
   ctx.lineWidth = ready === 1 ? 3.5 : 2.5;
   ctx.beginPath(); ctx.ellipse(p.x, p.feet - 2, 40, 17, 0, 0, 7);
@@ -467,7 +494,7 @@ function drawHero() {
   if (p.act !== 'down' && !p.grapple && p.safe > 0.35 && Math.floor(p.safe * 14) % 2) ctx.globalAlpha = 0.45;
   drawSlime(p);
   ctx.globalAlpha = 1;
-  if (p.act !== 'down') drawBar(p.x, p.y - 40, 44, 4, p.health / TUNE.health);
+  if (p.act !== 'down') drawBar(p.x, p.y - 40, 44, 4, p.health / now.health);
 }
 
 function text(str, x, y, size, color = COLORS.text, align = 'center', weight = 600) {
@@ -477,6 +504,7 @@ function text(str, x, y, size, color = COLORS.text, align = 'center', weight = 6
 }
 
 function draw() {
+  drawShop();
   const p = slime, scale = canvas.width / W;
   ctx.setTransform(scale * ZOOM, 0, 0, scale * ZOOM, 0, 0);
   ctx.save(); ctx.translate(TUNE.shake * jolt * Math.sin(jolt * 25), 0);
@@ -514,6 +542,11 @@ function draw() {
     ctx.font = `800 ${n.size}px "Segoe UI", system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.strokeText(n.str, x, y);
     text(n.str, x, y, n.size, n.color, 'center', 800);
+    if (n.drop) {
+      ctx.save(); ctx.translate(x - ctx.measureText(n.str).width / 2 - 10, y); ctx.scale(n.size / 22, n.size / 22);
+      ctx.beginPath(); ctx.moveTo(0, -10); ctx.bezierCurveTo(2, -4, 7, -1, 7, 4); ctx.ellipse(0, 4, 7, 6, 0, 0, Math.PI); ctx.bezierCurveTo(-7, -1, -2, -4, 0, -10); ctx.closePath();
+      ctx.lineWidth = 3; ctx.stroke(); ctx.fill(); ctx.restore();
+    }
   }
   ctx.globalAlpha = 1;
   drawHud();
@@ -522,7 +555,7 @@ function draw() {
 const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
 function drawHud() {
-  text(`Health ${Math.ceil(slime.health)} / ${TUNE.health}`, 24, 36, 24, COLORS.text, 'left');
+  text(`Health ${Math.ceil(slime.health)} / ${now.health}`, 24, 36, 24, COLORS.text, 'left');
   text(clock(totals.time), W / 2, 36, 32);
   text(`Eaten ${totals.eaten}     Popped ${totals.popped}${bestTime ? `     Longest ${clock(bestTime)}` : ''}`, W - 24, 36, 22, COLORS.dim, 'right');
   if (muted) text('Sound off (M)', W - 24, 690, 18, COLORS.dim, 'right');
@@ -531,7 +564,7 @@ function drawHud() {
   const title = mode === 'title';
   text(title ? 'Blob Swarm' : 'Paused', W / 2, 200, 64);
   const lines = title ? ['Triangles swarm in from every side. He moves, spits and grapples by himself.',
-    'Watch, and tune him with the sliders.',
+    `A pop earns ${TUNE.gooPop} goo and a meal earns ${TUNE.gooEat}. Spend it in the shop below: click, or press 1 to 7.`,
     'Pause: Space      Start over: R      Sound on or off: M      Show or hide the sliders: T'] : [];
   lines.forEach((line, i) => text(line, W / 2, 290 + i * 36, 24, COLORS.dim, 'center', 400));
   text(`Click or press Space to ${title ? 'start' : 'continue'}`, W / 2, 312 + lines.length * 36, 26, COLORS.tongue);
