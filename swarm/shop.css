@@ -7,6 +7,9 @@
 #purse { display: flex; flex-direction: column; justify-content: space-between; width: 118px; }
 #goo { display: flex; align-items: center; gap: 7px; font-size: 26px; font-variant-numeric: tabular-nums; }
 #goo .drop { width: 17px; height: 23px; }
+#pearls { font-size: 14px; color: #a7b0cc; white-space: nowrap; }
+#pearls b { color: #f4f8ff; font-size: 17px; font-variant-numeric: tabular-nums; }
+#pearls i { display: inline-block; width: 13px; height: 13px; margin: 0 6px -1px 2px; border-radius: 50%; background: #f4f8ff; }
 #shop #wipe { padding: 4px 6px; font-size: 12px; color: #a7b0cc; border-width: 1px; white-space: nowrap; }
 .drop { width: 9px; height: 12px; margin-right: 4px; fill: #ffe27a; }
 #goo .drop { margin: 0; }

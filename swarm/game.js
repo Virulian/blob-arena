@@ -37,9 +37,21 @@ const TUNE = {
   enemyHealth: 18,
   enemyDamage: 12,
   enemySpeed: 125,
-  // Goo, the money (upgrades and their prices are in shop.js)
+  // Rounds: each has a set number of triangles, tougher every time. The numbers above are for round 1
+  roundSize: 30,
+  roundMore: 6,            // extra triangles each round
+  roundHealth: 0.3,        // each round their health grows by this much, on top of the round before
+  roundDamage: 0.15,
+  roundBreak: 2.5,
+  bossEvery: 5,            // every fifth round has a boss, 0 for none
+  bossHealth: 20,          // as much health as this many triangles
+  bossBite: 0.1,           // a grapple bites off this much of its health, until it's small enough to eat
+  // Pearls, kept forever: round 7 pays 7 times this, and a boss round twice that
+  pearlPay: 1,
+  // Goo, the money of a run (upgrades and their prices are in shop.js)
   gooPop: 1,
   gooEat: 3,
+  gooBoss: 30,
   priceScale: 1,           // 0 makes every upgrade free
   priceGrowth: 1.7,        // each level costs this many times the one before
   // Impact
@@ -81,12 +93,26 @@ const SLIDERS = {
     ['hopTime', 'Hop length', 0.15, 0.8, 0.01, seconds],
     ['health', 'Health', 10, 300, 5, plain],
   ],
-  'Triangles': [
+  'Triangles (round 1)': [
     ['spawnEvery', 'Time between arrivals', 0.1, 4, 0.05, seconds],
     ['maxEnemies', 'Most at once', 1, 80, 1, plain],
     ['enemyHealth', 'Health', 1, 100, 1, plain],
     ['enemyDamage', 'Damage', 0, 50, 1, plain],
     ['enemySpeed', 'Speed', 10, 250, 2, speed],
+  ],
+  'Rounds': [
+    ['roundSize', 'Triangles in round 1', 1, 100, 1, plain],
+    ['roundMore', 'More each round', 0, 30, 1, plain],
+    ['roundHealth', 'Health growth per round', 0, 1, 0.01, percent],
+    ['roundDamage', 'Damage growth per round', 0, 0.5, 0.01, percent],
+    ['roundBreak', 'Break between rounds', 0, 10, 0.5, seconds],
+    ['pearlPay', 'Pearls, times the round', 0, 10, 1, plain],
+  ],
+  'Boss': [
+    ['bossEvery', 'Every so many rounds (0 = never)', 0, 10, 1, plain],
+    ['bossHealth', 'Health, in triangles', 1, 100, 1, plain],
+    ['bossBite', 'Bite size', 0.02, 1, 0.01, percent],
+    ['gooBoss', 'Goo for beating it', 0, 200, 5, plain],
   ],
   'Goo': [
     ['gooPop', 'For popping one', 0, 20, 1, plain],
@@ -103,24 +129,28 @@ const SLIDERS = {
 const W = 1280, H = 720, ZOOM = 1.25;           // the canvas, and how much the world is magnified
 const ROOM_W = W / ZOOM, ROOM_H = H / ZOOM;     // so this much of the world fits on screen
 const EDGE = 34, ENEMY_R = 14, STEP = 1 / 120;  // EDGE: how close he gets to the sides
+const BOSS_SIZE = 3;                            // times a normal triangle
 const RUSH_MAX = 3;                             // a chain never gets more than this many times faster
 const COMBO_FULL = 10;                          // the combo bonus stops growing after this many
-const DOWN_TIME = 2.4;                          // how long he lies there after losing
+const DOWN_TIME = 3.6;                          // how long he lies there after losing, with the run's score
 
 const COLORS = {
   floor: '#1a2030', speck: '#232b40', edge: '#39415a', shadow: 'rgba(5, 7, 12, 0.45)',
-  enemyEdge: '#f4ecff', tongue: '#ffd9a0', text: '#eef2ff', goo: '#ffe27a', dim: '#a7b0cc', bar: '#0b0d12',
+  enemyEdge: '#f4ecff', tongue: '#ffd9a0', text: '#eef2ff', goo: '#ffe27a', pearl: '#f4f8ff', dim: '#a7b0cc', bar: '#0b0d12',
 };
 
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 
 let mode = 'title';        // title | play | paused
-let slime, foes, spits, trail, rings, wake, bits, numbers, spawnIn, freeze, jolt, totals, bestTime = 0;
+let slime, foes, spits, trail, rings, wake, bits, numbers, spawnIn, freeze, jolt, totals;
+let round;   // { n, left, total, boss, t, cleared }: left still have to arrive, t runs since it began or was cleared
 
 // The slime's place on the floor is (x, feet). His middle, slime.y, is above that by his
 // own size and the height of his hop. Everything measures distances along the floor.
 function reset() {
+  if (!resuming) newRun();   // goo and upgrades only last one run
+  resuming = false;
   applyUpgrades();
   slime = makeSlime(ROOM_W / 2, ROOM_H / 2, 1e4);
   Object.assign(slime, {
@@ -130,32 +160,66 @@ function reset() {
     act: null, t: 0, grapple: null,
   });
   foes = []; spits = []; trail = []; rings = []; wake = []; bits = []; numbers = [];
-  spawnIn = 0.3; freeze = 0; jolt = 0;
-  totals = { time: 0, eaten: 0, popped: 0, combo: 0 };
+  freeze = 0; jolt = 0;
+  totals = { time: 0, eaten: 0, popped: 0, combo: 0, pearls: 0 };
+  startRound(runRound);
+}
+
+// --- Rounds ----------------------------------------------------------------
+
+const isBossRound = n => TUNE.bossEvery > 0 && n % TUNE.bossEvery === 0;
+
+function startRound(n) {
+  const boss = isBossRound(n), size = Math.round((TUNE.roundSize + TUNE.roundMore * (n - 1)) * now.crowd * (boss ? 0.5 : 1));
+  runRound = n; bestRound = Math.max(bestRound, n);
+  round = { n, left: size, total: size + (boss ? 1 : 0), boss, t: 0, cleared: false, paid: 0 };
+  spawnIn = 0.8;
+  if (boss) sound('boss');
+  saveShop();
+}
+
+const remaining = () => round.left + (round.boss ? 1 : 0) + foes.length;   // round.boss: it still has to arrive
+
+function updateRound(dt) {
+  round.t += dt;
+  if (slime.act === 'down') return;
+  if (round.cleared) { if (round.t >= TUNE.roundBreak) startRound(round.n + 1); return; }
+  if (remaining() > 0) return;
+  round.cleared = true; round.t = 0;
+  runRound = round.n + 1;   // coming back later goes on from the next one
+  round.paid = round.n * TUNE.pearlPay * (isBossRound(round.n) ? 2 : 1);
+  pearls += round.paid; totals.pearls += round.paid;
+  sound('clear');
+  saveShop();
 }
 
 const away = (a, b) => Math.hypot(a.x - b.x, a.feet - b.feet);
+const radius = e => (e.boss ? ENEMY_R * BOSS_SIZE : ENEMY_R);
+const bulk = e => radius(e) - ENEMY_R;   // how much closer its edge is than a normal triangle's
 
 // --- Triangles -------------------------------------------------------------
 
-function spawn() {
-  const along = Math.random(), side = Math.floor(Math.random() * 4), out = 30;
+function spawn(boss = false) {
+  const along = boss ? 0.5 : Math.random(), side = Math.floor(Math.random() * 4), out = boss ? 70 : 30;
+  const grown = round.n - 1, health = TUNE.enemyHealth * (1 + TUNE.roundHealth) ** grown * (boss ? TUNE.bossHealth : 1);
   const x = side === 0 ? -out : side === 1 ? ROOM_W + out : along * ROOM_W;
   const feet = side === 2 ? -out : side === 3 ? ROOM_H + out : along * ROOM_H;
   const colors = SLIMES.filter(c => c !== slime.slime);
   foes.push({
     x, feet, pushX: 0, pushY: 0, angle: Math.atan2(slime.feet - feet, slime.x - x),
-    health: TUNE.enemyHealth, slime: colors[Math.floor(Math.random() * colors.length)],
-    speed: 0.8 + Math.random() * 0.4, flank: Math.random() * 2 - 1, flash: 0, rest: 0, bob: Math.random() * 6, caught: false,
+    boss, health, most: health, damage: Math.round(TUNE.enemyDamage * (1 + TUNE.roundDamage) ** grown * (boss ? 1.5 : 1)),
+    slime: colors[Math.floor(Math.random() * colors.length)],
+    speed: boss ? 0.55 : 0.8 + Math.random() * 0.4, flank: Math.random() * 2 - 1, flash: 0, rest: 0, bob: Math.random() * 6, caught: false,
   });
 }
 
 function updateFoes(dt) {
   const p = slime, down = p.act === 'down';
   spawnIn -= dt;
-  if (spawnIn <= 0 && !down) {
+  if (spawnIn <= 0 && !down && !round.cleared) {
     spawnIn = now.spawnEvery * (0.7 + Math.random() * 0.6);
-    if (foes.length < now.maxEnemies) spawn();
+    if (round.boss) { round.boss = false; spawn(true); }
+    else if (round.left > 0 && foes.length < now.maxEnemies) { round.left--; spawn(); }
   }
   for (const e of foes) {
     e.flash = Math.max(0, e.flash - dt * 7);
@@ -170,14 +234,15 @@ function updateFoes(dt) {
     if (e.rest > 0 || down) continue;
     const step = TUNE.enemySpeed * e.speed * (onTrail(e) ? 1 - now.trailSlow : 1) * dt;
     e.x += Math.cos(e.angle) * step; e.feet += Math.sin(e.angle) * step; e.bob += dt * 10;
-    if (d < BLOB_R + ENEMY_R - 8 && p.safe <= 0 && !p.grapple) hurtSlime(e, dx, dy);
+    if (d < BLOB_R + radius(e) - 8 && p.safe <= 0 && !p.grapple) hurtSlime(e, dx, dy);
   }
   // Keep them from piling up on one spot.
   for (let i = 0; i < foes.length; i++) for (let k = i + 1; k < foes.length; k++) {
-    const a = foes[i], b = foes[k], dx = b.x - a.x, dy = b.feet - a.feet, d = Math.hypot(dx, dy) || 0.01;
-    if (d >= ENEMY_R * 2 || a.caught || b.caught) continue;
-    const half = (ENEMY_R * 2 - d) / d * 0.15;
-    a.x -= dx * half; a.feet -= dy * half; b.x += dx * half; b.feet += dy * half;
+    const a = foes[i], b = foes[k], dx = b.x - a.x, dy = b.feet - a.feet, d = Math.hypot(dx, dy) || 0.01, room = radius(a) + radius(b);
+    if (d >= room || a.caught || b.caught) continue;
+    const half = (room - d) / d * 0.15;
+    if (!a.boss) { a.x -= dx * half; a.feet -= dy * half; }
+    if (!b.boss) { b.x += dx * half; b.feet += dy * half; }
   }
 }
 
@@ -190,7 +255,10 @@ function onTrail(e) {
   });
 }
 
-function push(e, dx, dy, distance) { e.pushX += dx * distance * 8; e.pushY += dy * distance * 8; }
+function push(e, dx, dy, distance) {
+  if (e.boss) distance *= 0.12;   // hard to move
+  e.pushX += dx * distance * 8; e.pushY += dy * distance * 8;
+}
 
 function hurtFoe(e, damage, dx, dy, pay = TUNE.gooPop) {
   e.health -= damage; e.flash = 1;
@@ -198,8 +266,8 @@ function hurtFoe(e, damage, dx, dy, pay = TUNE.gooPop) {
   if (e.health > 0) { sound('hit'); return; }
   foes.splice(foes.indexOf(e), 1);
   totals.popped++;
-  earn(pay, e.x, e.feet - 34);
-  burst(e.x, e.feet - 12, shade(e.slime, MAIN), 10);
+  earn(e.boss ? TUNE.gooBoss : pay, e.x, e.feet - 34);
+  burst(e.x, e.feet - 12, shade(e.slime, MAIN), e.boss ? 40 : 10);
   sound('ko');
 }
 
@@ -207,15 +275,14 @@ function hurtFoe(e, damage, dx, dy, pay = TUNE.gooPop) {
 
 function hurtSlime(e, dx, dy) {
   const p = slime;
-  p.health = Math.max(0, p.health - TUNE.enemyDamage);
+  p.health = Math.max(0, p.health - e.damage);
   p.flash = 1; p.safe = 0.6; p.squashV -= 5;
   p.mx += dx * 160; p.my += dy * 160;
   push(e, -dx, -dy, 40); e.rest = 0.5;
-  number(`-${TUNE.enemyDamage}`, p.x, p.feet - 62, 26, COLORS.tongue);
+  number(`-${e.damage}`, p.x, p.feet - 62, 26, COLORS.tongue);
   sound('hurt');
   if (p.health > 0) return;
   p.act = 'down'; p.t = 0; p.dizzy = DOWN_TIME - 0.4; p.dentV += 14;
-  bestTime = Math.max(bestTime, totals.time);
   burst(p.x, p.y, shade(p.slime, MAIN), 14);
   sound('over');
 }
@@ -235,7 +302,7 @@ function steer(dt) {
   const p = slime;
   let x = 0, y = 0, crowdX = 0, crowdY = 0, near = null, nearD = Infinity;
   for (const e of foes) {
-    const d = away(p, e) || 1, close = clamp(1 - d / (TUNE.caution * 1.3), 0, 1);
+    const d = Math.max(away(p, e) - bulk(e), 1), close = clamp(1 - d / (TUNE.caution * 1.3), 0, 1);
     x += (p.x - e.x) / d * close * 2.4; y += (p.feet - e.feet) / d * close * 2.4;
     crowdX += (e.x - p.x) / d / d; crowdY += (e.feet - p.feet) / d / d;
     if (d < nearD) { near = e; nearD = d; }
@@ -257,19 +324,19 @@ function lineTo(e) {
   const p = slime, d = away(p, e) || 1, dx = (e.x - p.x) / d, dy = (e.feet - p.feet) / d;
   return foes.filter(o => {
     const x = o.x - p.x, y = o.feet - p.feet, along = x * dx + y * dy;
-    return o === e || (along > 0 && along < d && Math.abs(x * dy - y * dx) <= now.biteWidth);
+    return o === e || (along > 0 && along < d && Math.abs(x * dy - y * dx) <= now.biteWidth + bulk(o));
   });
 }
 
 // Shoots the tongue along the line with the most triangles on it. Between equal lines, at
-// the healthiest one, since a bite finishes any of them. `combo` is what he ate so far, and
+// the healthiest one, since a bite finishes any of them. A boss counts double. `combo` is what he ate so far, and
 // `link` counts the grapples before this one in the chain. Each link is faster than the last.
 function startGrapple(combo, link = 0) {
   let target = null, best = -Infinity;
   for (const e of foes) {
     const d = away(slime, e);
     if (e.caught || d > now.grappleRange || e.x < 0 || e.feet < 10 || e.x > ROOM_W || e.feet > ROOM_H) continue;
-    const score = lineTo(e).length * 10 + e.health / TUNE.enemyHealth * 2 + d / now.grappleRange;
+    const line = lineTo(e), score = (line.length + line.filter(o => o.boss).length) * 10 + e.health / e.most * 2 + d / now.grappleRange;
     if (score > best) { target = e; best = score; }
   }
   slime.grapple = target && { target, phase: 'out', reach: 0, t: 0, combo, link, pace: Math.min(1 + TUNE.chainRush * link, RUSH_MAX), healed: 0 };
@@ -294,7 +361,7 @@ function updateGrapple(dt) {
   }
   // Whatever it caught off to the side is drawn in to the tongue.
   const floorD = away(p, e) || 1, ux = (e.x - p.x) / floorD, uy = (e.feet - p.feet) / floorD, pullIn = 1 - Math.exp(-14 * dt);
-  for (const o of foes) if (o.caught && o !== e) {
+  for (const o of foes) if (o.caught && o !== e && !o.boss) {
     const off = ((o.x - p.x) * -uy + (o.feet - p.feet) * ux) * pullIn;
     o.x += uy * off; o.feet -= ux * off;
   }
@@ -317,28 +384,33 @@ function updateGrapple(dt) {
   p.mx = fx * g.speed; p.my = fy * g.speed;
   const k = clamp(1 - far / g.from, 0, 1);
   p.height = Math.max(p.height * Math.exp(-20 * dt), 4 * 16 * k * (1 - k));
-  if (far <= g.speed * dt + 6) { land(fx, fy); return; }
+  if (far <= g.speed * dt + 6 + (tooBig(e) ? radius(e) : 0)) { land(fx, fy); return; }
   // The ones in between go down on the way.
   for (const o of foes.filter(o => o.caught && o !== e)) {
     const ahead = (o.x - p.x) * fx + (o.feet - p.feet) * fy;
-    if (ahead <= g.speed * dt + 8) chomp(o);
+    if (ahead <= g.speed * dt + 8 + bulk(o)) chomp(o);
     else if (ahead < g.speed * 0.13) p.gape = true;
   }
-  if (far < g.speed * 0.13) p.gape = true;
+  if (far < g.speed * 0.13 + bulk(e)) p.gape = true;
 }
 
-// Eats one. Every further one in a combo is worth more, once that upgrade is bought.
+// A boss with more health than one bite takes.
+const tooBig = e => e.boss && e.health > e.most * TUNE.bossBite;
+
+// Eats one, or a mouthful of a boss. Every further one in a combo is worth more, once that upgrade is bought.
 function chomp(e) {
   const p = slime, g = p.grapple, worth = 1 + now.comboBonus * Math.min(g.combo, COMBO_FULL);
+  const mouthful = tooBig(e);
   g.combo++;
-  foes.splice(foes.indexOf(e), 1);
+  if (mouthful) { e.health -= e.most * TUNE.bossBite; e.flash = 1; e.caught = false; e.rest = 0.7; }
+  else { foes.splice(foes.indexOf(e), 1); totals.eaten++; }
   swallow(p, e.slime);
   const healed = clamp(now.mealHeal * worth, 0, now.health - p.health);
   p.health += healed; g.healed += healed;
-  totals.eaten++; totals.combo = Math.max(totals.combo, g.combo);
-  earn(TUNE.gooEat * worth, e.x + 26, e.feet - 44);
+  totals.combo = Math.max(totals.combo, g.combo);
+  earn((e.boss && !mouthful ? TUNE.gooBoss : TUNE.gooEat) * worth, e.x + 26, e.feet - 44);
   freeze = TUNE.hitStop / 2 / g.pace; jolt = Math.max(jolt, 0.5);
-  burst(e.x, e.feet - 14, shade(e.slime, MAIN), 10);
+  burst(e.x, e.feet - 14, shade(e.slime, MAIN), e.boss ? 24 : 10);
   sound('eat', SLIMES.indexOf(e.slime), g.link);
 }
 
@@ -346,10 +418,11 @@ function chomp(e) {
 function land(dx, dy) {
   const p = slime, g = p.grapple;
   for (const e of foes.filter(e => e.caught && e !== g.target)) chomp(e);
-  p.x = g.target.x; p.feet = g.target.feet;
+  const off = tooBig(g.target);   // he bounces back off a boss
+  if (!off) { p.x = g.target.x; p.feet = g.target.feet; }
   chomp(g.target);
   p.grapple = null; p.cool = now.grappleEvery; p.safe = Math.max(p.safe, 0.35);
-  const slide = Math.min(g.speed, TUNE.pullMaxSpeed * 1.4) * TUNE.flingKeep;
+  const slide = Math.min(g.speed, TUNE.pullMaxSpeed * 1.4) * TUNE.flingKeep * (off ? -1 : 1);
   p.mx = dx * slide; p.my = dy * slide;
   touch(p, 'down', 700);
   trail.push({ x: p.x, feet: p.feet, slime: p.slime, size: 2, life: 1 });
@@ -370,7 +443,7 @@ function land(dx, dy) {
 function spit() {
   const p = slime;
   let target = null, d = TUNE.spitRange;
-  for (const e of foes) if (away(p, e) < d) { target = e; d = away(p, e); }
+  for (const e of foes) if (away(p, e) - bulk(e) < d) { target = e; d = away(p, e) - bulk(e); }
   if (!target) return;
   const ahead = target.rest > 0 ? 0 : d / TUNE.spitSpeed * TUNE.enemySpeed * target.speed;
   const dx = target.x + Math.cos(target.angle) * ahead - p.x, dy = target.feet + Math.sin(target.angle) * ahead - p.feet;
@@ -389,7 +462,7 @@ function updateSpits(dt) {
     const step = TUNE.spitSpeed * dt;
     s.x += s.dx * step; s.feet += s.dy * step; s.left -= step;
     s.height += (12 - s.height) * (1 - Math.exp(-6 * dt));
-    const hit = foes.find(e => !e.caught && away(e, s) < ENEMY_R + 6);
+    const hit = foes.find(e => !e.caught && away(e, s) < radius(e) + 6);
     if (hit) {   // damage left over after a pop flies on to the next one
       const used = Math.min(s.damage, hit.health);
       s.damage -= used;
@@ -472,6 +545,7 @@ function update(dt) {
   updatePlayer(dt);
   updateFoes(dt);
   updateSpits(dt);
+  updateRound(dt);
   updateSlime(slime, dt);
   for (const t of trail) t.life -= dt / (2.5 + 5 * now.trailSlow);
   for (const w of wake) w.life -= dt / 0.22;
@@ -527,15 +601,20 @@ function drawCooldown() {
 }
 
 function drawFoe(e) {
-  const size = ENEMY_R;
+  const size = radius(e);
   ctx.save();
-  ctx.translate(e.x, e.feet - 12 - (e.caught ? 0 : Math.abs(Math.sin(e.bob)) * 3)); ctx.rotate(e.angle);
+  ctx.translate(e.x, e.feet - 12 - bulk(e) * 0.5 - (e.caught ? 0 : Math.abs(Math.sin(e.bob)) * 3)); ctx.rotate(e.angle);
   ctx.beginPath(); ctx.moveTo(size * 1.1, 0); ctx.lineTo(-size * 0.85, -size * 0.9); ctx.lineTo(-size * 0.85, size * 0.9); ctx.closePath();
   ctx.fillStyle = shade(e.slime, MAIN); ctx.fill();
   if (e.flash > 0) { ctx.fillStyle = `rgba(255, 255, 255, ${0.9 * e.flash})`; ctx.fill(); }
-  ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.enemyEdge; ctx.stroke();
+  ctx.lineWidth = e.boss ? 5 : 2.5; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.enemyEdge; ctx.stroke();
+  if (e.boss) for (const side of [-1, 1]) {   // two angry eyes
+    ctx.beginPath(); ctx.ellipse(size * 0.12, side * size * 0.27, 7, 5, side * 0.5, 0, 7); ctx.fillStyle = COLORS.enemyEdge; ctx.fill();
+    ctx.beginPath(); ctx.arc(size * 0.12 + 3, side * size * 0.27, 2.6, 0, 7); ctx.fillStyle = COLORS.bar; ctx.fill();
+  }
   ctx.restore();
-  if (e.health < TUNE.enemyHealth) drawBar(e.x, e.feet - 36, 24, 3, e.health / TUNE.enemyHealth);
+  if (e.boss) drawBar(e.x, e.feet - 92, 96, 7, e.health / e.most);
+  else if (e.health < e.most) drawBar(e.x, e.feet - 36, 24, 3, e.health / e.most);
 }
 
 function drawBar(x, y, w, h, share) {
@@ -587,7 +666,7 @@ function draw() {
   ctx.save(); ctx.translate(TUNE.shake * jolt * Math.sin(jolt * 25), 0);
   drawFloor();
   drawCooldown();
-  for (const e of foes) drawShadow(e.x, e.feet, 14);
+  for (const e of foes) drawShadow(e.x, e.feet, radius(e));
   drawShadow(p.x, p.feet, 26 - p.height * 0.25);
   // Whatever is lower on the screen is closer, so it goes on top.
   let heroDrawn = false;
@@ -627,20 +706,56 @@ function draw() {
 
 const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
+// The news in the middle: a round begins, a round is cleared, or the run is over.
+function drawBanner() {
+  if (mode !== 'play') return;
+  const down = slime.act === 'down', t = down ? slime.t : round.t;
+  let big, small = '', pay = 0, shown = 1.6;
+  if (down) {
+    big = `Down in round ${round.n}`; small = `${clock(totals.time)}, best combo ${totals.combo}, pearls this run:`; pay = totals.pearls; shown = DOWN_TIME;
+  } else if (round.cleared) { big = `Round ${round.n} cleared`; pay = round.paid; shown = TUNE.roundBreak; }
+  else { big = `Round ${round.n}`; small = isBossRound(round.n) ? 'Here comes a big one!' : ''; }
+  ctx.globalAlpha = clamp(Math.min(t * 6, (shown - t) * 4), 0, 1);
+  if (ctx.globalAlpha > 0) {
+    const say = (str, x, y, size, color, weight) => {
+      ctx.font = `${weight} ${size}px "Segoe UI", system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.lineWidth = 7; ctx.lineJoin = 'round'; ctx.strokeStyle = COLORS.bar; ctx.strokeText(str, x, y);
+      text(str, x, y, size, color, 'center', weight);
+    };
+    say(big, W / 2, 170, 54 + 14 * (1 - clamp(t * 6, 0, 1)), COLORS.text, 800);
+    if (small) say(small, W / 2, 222, 26, COLORS.tongue, 600);
+    if (down || pay) { const y = small ? 264 : 226; say(`+${pay}`, W / 2 + 14, y, 32, COLORS.pearl, 800); drawPearl(W / 2 - 14 - ctx.measureText(`+${pay}`).width / 2, y, 1.1); }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawPearl(x, y, size) {
+  ctx.beginPath(); ctx.arc(x, y, 10 * size, 0, 7);
+  ctx.fillStyle = COLORS.pearl; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = COLORS.bar; ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, 6 * size, 0.3, 1.5); ctx.strokeStyle = '#9fb2dd'; ctx.stroke();
+}
+
 function drawHud() {
   text(`Health ${Math.ceil(slime.health)} / ${now.health}`, 24, 36, 24, COLORS.text, 'left');
-  text(clock(totals.time), W / 2, 36, 32);
+  text(`Round ${round.n}`, W / 2, 34, 32);
+  ctx.fillStyle = COLORS.bar; ctx.fillRect(W / 2 - 91, 57, 182, 10);
+  ctx.fillStyle = COLORS.text; ctx.fillRect(W / 2 - 90, 58, 180 * (round.total ? clamp(1 - remaining() / round.total, 0, 1) : 1), 8);
+  if (bestRound > 1) text(`Best: round ${bestRound}`, W / 2, 84, 18, COLORS.dim);
   drawDrop(36, 74, 1.5);
   text(count(goo), 56, 75, 30, COLORS.goo, 'left', 800);
-  text(`Best combo ${totals.combo}     Eaten ${totals.eaten}     Popped ${totals.popped}${bestTime ? `     Longest ${clock(bestTime)}` : ''}`, W - 24, 36, 22, COLORS.dim, 'right');
+  drawPearl(36, 112, 1);
+  text(count(pearls), 56, 113, 26, COLORS.pearl, 'left', 800);
+  drawBanner();
+  text(`Best combo ${totals.combo}     Eaten ${totals.eaten}     Popped ${totals.popped}`, W - 24, 36, 22, COLORS.dim, 'right');
   if (muted) text('Sound off (M)', W - 24, 690, 18, COLORS.dim, 'right');
   if (mode === 'play') return;
   ctx.fillStyle = 'rgba(8, 10, 16, 0.72)'; ctx.fillRect(0, 0, W, H);
   const title = mode === 'title';
   text(title ? 'Blob Swarm' : 'Paused', W / 2, 200, 64);
-  const lines = title ? ['Triangles swarm in from every side. He moves, spits and grapples by himself, and eats whole lines at once.',
-    `A pop earns ${TUNE.gooPop} goo and a meal earns ${TUNE.gooEat}. Spend it in the shop below: click, or press the key on the card.`,
-    'Pause: Space      Start over: R      Sound on or off: M      Show or hide the sliders: T'] : [];
+  const lines = title ? ['Triangles swarm in, tougher every round. He moves, spits and grapples by himself, and eats whole lines at once.',
+    'Spend goo in the shop below: click, or press the key on the card. Goo and upgrades last until he goes down.',
+    'Every round he clears pays pearls, more for later rounds. Those are yours to keep.',
+    'Pause: Space      New run: R      Sound on or off: M      Show or hide the sliders: T'] : [];
   lines.forEach((line, i) => text(line, W / 2, 290 + i * 36, 24, COLORS.dim, 'center', 400));
   text(`Click or press Space to ${title ? 'start' : 'continue'}`, W / 2, 312 + lines.length * 36, 26, COLORS.tongue);
 }

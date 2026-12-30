@@ -105,6 +105,9 @@ const SOUNDS = {
   slam(a, hard) {
     tone(a, 'triangle', lerp(240, 170, hard), 70, 0.16, 0.5); hiss(a, 1400, 300, 1.2, 0.13, 0.55);
   },
+  // A round is cleared, and a boss is coming.
+  clear(a) { [523, 659, 784, 1047].forEach((f, i) => tone(a, 'triangle', f, f, i < 3 ? 0.14 : 0.5, 0.3, i * 0.1)); },
+  boss(a) { [0, 0.35].forEach(t => { tone(a, 'sawtooth', 98, 73, 0.3, 0.22, t); tone(a, 'triangle', 196, 147, 0.3, 0.3, t); }); },
   ko(a) { tone(a, 'triangle', 620, 180, 0.22, 0.25); hiss(a, 2200, 600, 1.5, 0.08, 0.4); },
 };
 
