@@ -106,6 +106,8 @@ const SOUNDS = {
   },
   // The same with paper: it crumples instead of crunching.
   eatPaper(a, color, link = 0) { crackle(a, 6, 0.13, 0.9); hiss(a, 1500, 500, 1.2, 0.1, 0.45); gulp(a, color, link); },
+  // He hops out of the way.
+  dodge(a) { tone(a, 'sine', 360, 920, 0.11, 0.24); hiss(a, 900, 2200, 1.5, 0.08, 0.12); },
   // It creases as it leans back, and swishes as it stabs.
   lean(a) { crackle(a, 2, 0.09, 0.12); },
   jab(a) { hiss(a, 3800, 1300, 1.6, 0.08, 0.22); },

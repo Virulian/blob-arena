@@ -4,7 +4,7 @@ An early top-down auto-battler starring the slime from Blob Arena. Folded paper 
 
 The triangles come in rounds, each bigger and tougher than the last, with a boss every fifth round. He bites pieces off a boss until it is small enough to eat.
 
-Triangles hurt him with a jab: they lean back, aim at where he is heading, and stab with their point. Touching them is harmless.
+Triangles hurt him with a jab: they lean back, aim at where he is heading, and stab with their point. Touching them is harmless. He sees a jab coming and hops aside, but then needs a few seconds before he can do it again.
 
 The wetter a triangle looks, the less health it has left: his slime stains it and its corners flop over. Only a boss has a health bar.
 

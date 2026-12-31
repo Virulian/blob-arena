@@ -13,6 +13,10 @@ const TUNE = {
   hopTime: 0.3,
   caution: 110,            // how close triangles can come before he backs away
   health: 100,
+  // Hopping aside from a jab he sees coming
+  dodge: 60,               // how far, 0 for never
+  dodgeHeight: 24,
+  dodgeEvery: 3,           // the rest in between, when jabs can catch him
   // Grapple: tongue out, wind up, fly in eating everything in line, slide on
   grappleEvery: 1.8,       // the cooldown, from one meal to the next grapple
   grappleRange: 260,
@@ -38,7 +42,7 @@ const TUNE = {
   enemyDamage: 12,
   enemySpeed: 125,
   // Their attack: lean back, stab, then recover. Touching him does nothing
-  jabReach: 46,
+  jabReach: 58,
   jabLean: 0.5,
   jabRest: 0.8,
   // Paper (how they look and hop, see paper.js)
@@ -103,6 +107,11 @@ const SLIDERS = {
     ['hopTime', 'Hop length', 0.15, 0.8, 0.01, seconds],
     ['health', 'Health', 10, 300, 5, plain],
   ],
+  'Dodge': [
+    ['dodge', 'Distance (0 = never)', 0, 160, 5, px],
+    ['dodgeHeight', 'Hop height', 0, 80, 1, px],
+    ['dodgeEvery', 'Rest between dodges', 0, 10, 0.1, seconds],
+  ],
   'Triangles (round 1)': [
     ['spawnEvery', 'Time between arrivals', 0.1, 4, 0.05, seconds],
     ['maxEnemies', 'Most at once', 1, 80, 1, plain],
@@ -151,6 +160,7 @@ const SLIDERS = {
 const W = 1280, H = 720, ZOOM = 1.25;           // the canvas, and how much the world is magnified
 const ROOM_W = W / ZOOM, ROOM_H = H / ZOOM;     // so this much of the world fits on screen
 const EDGE = 34, ENEMY_R = 14, STEP = 1 / 120;  // EDGE: how close he gets to the sides
+const DODGE_TIME = 0.26;
 const STAB_TIME = 0.1;                          // how long the stab itself takes
 const BOSS_SIZE = 3;                            // times a normal triangle
 const RUSH_MAX = 3;                             // a chain never gets more than this many times faster
@@ -182,6 +192,7 @@ function reset() {
     hopT: 0, circling: 1, turnIn: 3,
     cool: 1, spitIn: 0.5, safe: 0,
     act: null, t: 0, grapple: null, inside: drawWads,
+    dodge: null, dodgeIn: 0,
   });
   foes = []; spits = []; trail = []; rings = []; wake = []; bits = []; scraps = []; wads = []; numbers = [];
   freeze = 0; jolt = 0;
@@ -242,6 +253,8 @@ const point = e => radius(e) * 1.3;
 const jabReach = e => TUNE.jabReach * (e.boss ? 1.2 : 1);
 const leanTime = e => TUNE.jabLean * (e.boss ? 1.5 : 1);
 
+const aimed = e => e.jab >= leanTime(e) * 0.7;   // from here on it no longer turns with him
+
 // Where it aims: the way to where he'll be when it stabs, if he keeps going like this.
 function aimJab(e) {
   const p = slime, wait = Math.max(leanTime(e) - (e.jab ?? 0), 0) + STAB_TIME / 2;
@@ -279,7 +292,7 @@ function updateFoes(dt) {
     e.rest = Math.max(0, e.rest - dt);
     const d = away(p, e) || 1, dx = (p.x - e.x) / d, dy = (p.feet - e.feet) / d;
     // From far off each heads for its own side of him, so they surround him instead of queueing up.
-    const jabbing = e.jab !== null, aiming = !jabbing || e.jab < leanTime(e) * 0.7;
+    const jabbing = e.jab !== null, aiming = !jabbing || !aimed(e);
     const turn = (jabbing ? aimJab(e).angle : Math.atan2(dy, dx) + e.flank * clamp((d - 70) / 200, 0, 1)) - e.angle;
     if (aiming) e.angle += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-(jabbing ? 14 : 6) * dt));
     if (jabbing) { updateJab(e, dt); updatePaper(e, dt, 0); continue; }
@@ -334,7 +347,7 @@ function hurtFoe(e, damage, dx, dy, pay = TUNE.gooPop) {
 function hurtSlime(e, dx, dy) {
   const p = slime;
   p.health = Math.max(0, p.health - e.damage);
-  p.flash = 1; p.safe = 0.6; p.squashV -= 5;
+  p.flash = 1; p.safe = 0.6; p.squashV -= 5; p.dodge = null;
   p.mx += dx * 160; p.my += dy * 160;
   push(e, -dx, -dy, 40); e.rest = 0.5;
   number(`-${e.damage}`, p.x, p.feet - 62, 26, COLORS.tongue);
@@ -382,6 +395,50 @@ function steer(dt) {
   y += wall(p.feet, ROOM_H) * 1.8 + (ROOM_H / 2 - p.feet) / ROOM_H * 2;
   const length = Math.hypot(x, y);
   return length < 0.25 ? [0, 0] : [x / Math.max(length, 1), y / Math.max(length, 1)];
+}
+
+// The jab that is about to hit him, if he keeps going like this.
+function findThreat() {
+  const p = slime;
+  let threat = null, soonest = Infinity;
+  for (const e of foes) {
+    const wait = leanTime(e) - e.jab;
+    if (e.jab === null || wait < 0 || wait < p.safe - STAB_TIME || wait > soonest) continue;
+    const x = p.x + p.mx * wait - e.x, y = p.feet + p.my * wait - e.feet, cos = Math.cos(e.angle), sin = Math.sin(e.angle);
+    const along = x * cos + y * sin, off = Math.abs(y * cos - x * sin);
+    if (along > -BLOB_R && along < point(e) + jabReach(e) + BLOB_R && off < BLOB_R + 6) { threat = e; soonest = wait; }
+  }
+  return threat;
+}
+
+// Hops to one side of the jab, whichever has more room.
+function startDodge(e) {
+  const p = slime, room = side => {
+    const x = p.x - Math.sin(e.angle) * side * TUNE.dodge, y = p.feet + Math.cos(e.angle) * side * TUNE.dodge;
+    const wall = Math.min(x - EDGE, ROOM_W - EDGE - x, y - EDGE - 14, ROOM_H - 12 - y);
+    return Math.min(wall < 0 ? wall * 5 : 100, ...foes.filter(o => o !== e).map(o => Math.hypot(o.x - x, o.feet - y) - bulk(o)));
+  };
+  const side = room(1) > room(-1) ? 1 : -1;
+  p.dodge = { t: 0, x: -Math.sin(e.angle) * side, y: Math.cos(e.angle) * side, from: e };
+  p.dodgeIn = TUNE.dodgeEvery; p.hopT = 0; p.squashV -= 4;
+  sound('dodge');
+}
+
+function updateDodge(dt) {
+  const p = slime, d = p.dodge, pace = TUNE.dodge / DODGE_TIME;
+  d.t = Math.min(d.t + dt / DODGE_TIME, 1);
+  p.mx = d.x * pace; p.my = d.y * pace;
+  p.height = 4 * TUNE.dodgeHeight * d.t * (1 - d.t);
+  if (d.t < 1) return;
+  p.dodge = null; p.mx *= 0.4; p.my *= 0.4;
+  touch(p, 'down', 450);
+  trail.push({ x: p.x, feet: p.feet, slime: p.slime, size: 1.3, life: 1 });
+  sound('step');
+}
+
+function lookAt(e) {
+  const d = away(e, slime) || 1;
+  slime.gazeX = (e.x - slime.x) / d * 0.8; slime.gazeY = (e.feet - slime.feet) / d * 0.7;
 }
 
 // Everything the tongue would spear on its way to e, e included.
@@ -546,7 +603,8 @@ function updatePlayer(dt) {
   p.t += dt; p.safe = Math.max(0, p.safe - dt);
   p.health = Math.min(p.health, now.health);   // the slider may have been lowered
   p.rest = 0; p.gape = false; p.wind = 0;
-  p.aiming = Math.max(0, (p.aiming || 0) - dt);
+  p.aiming = Math.max(0, (p.aiming || 0) - dt); p.dodgeIn = Math.max(0, p.dodgeIn - dt);
+  p.startled = false;
 
   if (p.act === 'down') {
     p.rest = 0.42; p.gazeX = p.gazeY = 0;
@@ -556,10 +614,15 @@ function updatePlayer(dt) {
     totals.time += dt;
     if (!p.grapple) {
       p.cool = Math.max(0, p.cool - dt); p.spitIn = Math.max(0, p.spitIn - dt);
-      if (p.cool <= 0) startGrapple(0);
-      if (!p.grapple && p.spitIn <= 0) spit();
+      if (!p.dodge && p.cool <= 0) startGrapple(0);
+      if (!p.dodge && !p.grapple && p.spitIn <= 0) spit();
     }
-    if (p.grapple) updateGrapple(dt); else walk(dt);
+    // He sees the jab coming, eyes wide, and hops once it can't turn after him anymore.
+    const threat = p.grapple || p.dodge || p.dodgeIn > 0 || TUNE.dodge === 0 ? null : findThreat();
+    if (threat && aimed(threat)) startDodge(threat);
+    if (p.grapple) updateGrapple(dt); else if (p.dodge) updateDodge(dt); else walk(dt);
+    const scare = p.dodge ? p.dodge.from : threat;
+    if (scare) { p.startled = true; lookAt(scare); }
   }
 
   const wasX = p.x, wasY = p.y;
