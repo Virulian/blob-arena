@@ -124,6 +124,7 @@ function drawFoe(e) {
 
   ctx.save(); ctx.translate(x, y); ctx.rotate(turn); ctx.scale(size * small * long, size * small);
   const droop = clamp(e.soggy * TUNE.enemyDroop, 0, 1);
+  if (e.box) { drawBox(e, size, wide, turn); ctx.restore(); return; }
   if (e.stack || e.note) { drawNotes(e, size, wide, turn, droop); ctx.restore(); return; }
   // A plane is a long dart with swept back wings, cut open at the back up to the fold it's held by.
   const reach = e.plane ? 1.5 : 1.22, tip = e.plane ? -1.05 : -0.88;
@@ -216,6 +217,42 @@ function drawNotes(e, size, wide, turn, droop) {
     }
     ctx.restore();
   }
+}
+
+// A cardboard box, taped shut in the color of what's inside. Open, its flaps hang out and you
+// see who was in there.
+function drawBox(e, size, wide, turn) {
+  const w = 0.92, h = 0.92 * wide, corners = [[-w, -h], [w, -h], [w, h], [-w, h]];
+  const wall = up => [-Math.sin(turn) * up / size, -Math.cos(turn) * up / size];   // toward the top of the screen
+  const box = (grow = 0) => { ctx.beginPath(); for (const [x, y] of corners) ctx.lineTo(x + Math.sign(x) * grow, y + Math.sign(y) * grow); ctx.closePath(); };
+  ctx.lineJoin = 'round';
+  // Its sides, seen below the lid.
+  for (const up of [-6, -4, -2]) {
+    ctx.save(); ctx.translate(...wall(up)); box(); ctx.lineWidth = 2.4 / size; ctx.strokeStyle = up === -6 ? COLORS.enemyEdge : tint(CARDBOARD, 0); ctx.stroke();
+    ctx.fillStyle = tint(CARDBOARD, 0.05); ctx.fill(); ctx.restore();
+  }
+  ctx.save(); ctx.translate(...wall(1));
+  const edge = () => { ctx.lineWidth = 2.4 / size; ctx.strokeStyle = COLORS.enemyEdge; ctx.stroke(); };
+  if (e.sealed) {
+    box(); edge(); ctx.fillStyle = tint(CARDBOARD, 0.5); ctx.fill();
+    ctx.fillStyle = tint(e.slime, 0.6); ctx.fillRect(-w, -0.24 * wide, 2 * w, 0.48 * wide);   // tape
+    ctx.lineWidth = 1.4 / size; ctx.strokeStyle = tint(CARDBOARD, 0);
+    ctx.beginPath(); ctx.moveTo(-w, 0); ctx.lineTo(w, 0);
+    for (const side of [-1, 1]) for (const x of [-0.7, -0.5, -0.3]) { ctx.moveTo(x, side * h * 0.86); ctx.lineTo(x, side * h * 0.6); }   // the wavy layer inside the cardboard
+    ctx.stroke();
+  } else {
+    corners.forEach((a, i) => {   // the flaps
+      const b = corners[(i + 1) % 4], out = i % 2 ? [Math.sign(a[0]) * 0.62, 0] : [0, Math.sign(a[1]) * 0.62 * wide], flap = [a, [a[0] * 0.86 + out[0], a[1] * 0.86 + out[1]], [b[0] * 0.86 + out[0], b[1] * 0.86 + out[1]], b];
+      ctx.beginPath(); for (const [x, y] of flap) ctx.lineTo(x, y); ctx.closePath(); edge();
+      ctx.fillStyle = tint(CARDBOARD, 0.85 - 0.12 * i); ctx.fill();
+    });
+    box(); edge(); ctx.fillStyle = tint(CARDBOARD, 0); ctx.fill();
+    drawWad(0.02, 0, 0.8, e.slime, 0.4, 1);
+    for (const s of e.spots) { ctx.beginPath(); ctx.ellipse(s.x * 0.8, s.y * wide, s.size * 1.1, s.size * 0.9, 0.6, 0, 7); ctx.fillStyle = tint(s.slime, 0.1, 0.6); ctx.fill(); }
+  }
+  if (e.flash > 0) { box(); ctx.fillStyle = `rgba(255, 255, 255, ${0.8 * e.flash})`; ctx.fill(); }
+  drawEyes(e, wide, 0);
+  ctx.restore();
 }
 
 // Paper crumpled into a ball: an uneven rim of creases around four in the middle.

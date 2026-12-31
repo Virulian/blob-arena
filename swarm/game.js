@@ -65,6 +65,15 @@ const TUNE = {
   stackSpeed: 0.7,
   noteHealth: 0.3,
   noteDamage: 0.4,
+  // Cardboard boxes, which spit bounces off until a grapple rips them open (see box.js)
+  boxFrom: 8,              // the first round with them, 0 for never
+  boxShare: 0.1,
+  boxMost: 3,              // at the same time
+  boxHealth: 1,            // once it's open, compared to a triangle, like the rest of these
+  boxDamage: 1.4,
+  boxSpeed: 0.65,          // while it's closed
+  boxAgain: 0.35,          // the cooldown after opening one, compared to the usual
+  boxDazed: 0.9,           // how long it stands still after being ripped open
   // Paper (how they look and hop, see paper.js)
   enemyHop: 8,
   enemyHopTime: 0.28,
@@ -86,6 +95,7 @@ const TUNE = {
   gooPop: 1,
   gooEat: 3,
   gooStack: 6,             // for eating a whole stack
+  gooBox: 8,               // for eating a box, once it's open
   gooNote: 1,              // for a small note, popped or eaten
   gooBoss: 30,
   priceScale: 1,           // 0 makes every upgrade free
@@ -168,6 +178,16 @@ const SLIDERS = {
     ['noteHealth', 'Health of a small note', 0.05, 2, 0.05, percent],
     ['noteDamage', 'Damage of a small note', 0, 2, 0.05, percent],
   ],
+  'Cardboard boxes': [
+    ['boxFrom', 'First round (0 = never)', 0, 20, 1, plain],
+    ['boxShare', 'Share of the triangles', 0, 1, 0.01, percent],
+    ['boxMost', 'Most at once', 1, 30, 1, plain],
+    ['boxHealth', 'Health once open', 0.1, 5, 0.1, percent],
+    ['boxDamage', 'Damage, next to a triangle', 0, 4, 0.1, percent],
+    ['boxSpeed', 'Speed while closed', 0.1, 2, 0.05, percent],
+    ['boxAgain', 'Cooldown after opening', 0, 1, 0.05, percent],
+    ['boxDazed', 'Dazed after opening', 0, 4, 0.1, seconds],
+  ],
   'Paper look': [
     ['enemyHop', 'Hop height (0 = slide)', 0, 40, 1, px],
     ['enemyHopTime', 'Hop length', 0.1, 0.8, 0.01, seconds],
@@ -194,6 +214,7 @@ const SLIDERS = {
     ['gooEat', 'For eating one', 0, 50, 1, plain],
     ['gooStack', 'For eating a whole stack', 0, 50, 1, plain],
     ['gooNote', 'For a small note', 0, 20, 1, plain],
+    ['gooBox', 'For eating a box', 0, 50, 1, plain],
     ['priceScale', 'Prices (0 = free)', 0, 3, 0.1, percent],
     ['priceGrowth', 'Price rise per level', 1, 3, 0.05, v => `x ${v.toFixed(2)}`],
   ],
@@ -275,7 +296,7 @@ function updateRound(dt) {
 }
 
 const away = (a, b) => Math.hypot(a.x - b.x, a.feet - b.feet);
-const radius = e => ENEMY_R * (e.boss ? BOSS_SIZE : e.stack ? STACK_SIZE : e.note ? NOTE_SIZE : 1);
+const radius = e => ENEMY_R * (e.boss ? BOSS_SIZE : e.stack ? STACK_SIZE : e.box ? BOX_SIZE : e.note ? NOTE_SIZE : 1);
 const bulk = e => radius(e) - ENEMY_R;   // how much closer its edge is than a normal triangle's, less than 0 for a small note
 
 // --- Triangles -------------------------------------------------------------
@@ -293,7 +314,7 @@ function spawn(boss = false) {
     speed: boss ? 0.55 : 0.8 + Math.random() * 0.4, flank: Math.random() * 2 - 1, flash: 0, rest: 0, caught: false, ...makePaper(),
   });
   if (boss) return;
-  if (wantsPlane()) makePlane(foes.at(-1)); else if (wantsStack()) makeStack(foes.at(-1));
+  if (wantsPlane()) makePlane(foes.at(-1)); else if (wantsStack()) makeStack(foes.at(-1)); else if (wantsBox()) makeBox(foes.at(-1));
 }
 
 // How far its point sticks out in a stab.
@@ -374,7 +395,7 @@ function onTrail(e) {
 }
 
 function push(e, dx, dy, distance) {
-  if (e.boss) distance *= 0.12;   // hard to move
+  if (e.boss) distance *= 0.12; else if (e.sealed) distance *= 0.4;   // hard to move
   e.pushX += dx * distance * 8; e.pushY += dy * distance * 8;
 }
 
@@ -575,11 +596,12 @@ function updateGrapple(dt) {
   if (!tooBig(e)) e.crush = clamp(1.3 - far / (g.speed * 0.09), 0, 1);
 }
 
-// A boss with more health than one bite takes.
-const tooBig = e => e.boss && e.health > e.most * TUNE.bossBite;
+// A closed box, or a boss with more health than one bite takes.
+const tooBig = e => e.sealed || (e.boss && e.health > e.most * TUNE.bossBite);
 
 // Eats one, or a mouthful of a boss. Every further one in a combo is worth more, once that upgrade is bought.
 function chomp(e) {
+  if (e.sealed) { ripBox(e); freeze = TUNE.hitStop / 2 / slime.grapple.pace; jolt = Math.max(jolt, 0.7); return; }
   const p = slime, g = p.grapple, worth = 1 + now.comboBonus * Math.min(g.combo, COMBO_FULL);
   const mouthful = tooBig(e);
   g.combo++;
@@ -589,7 +611,7 @@ function chomp(e) {
   const healed = clamp(now.mealHeal * worth, 0, now.health - p.health);
   p.health += healed; g.healed += healed;
   totals.combo = Math.max(totals.combo, g.combo);
-  earn((e.boss && !mouthful ? TUNE.gooBoss : e.stack ? TUNE.gooStack : e.note ? TUNE.gooNote : TUNE.gooEat) * worth, e.x + 26, e.feet - 44);
+  earn((e.boss && !mouthful ? TUNE.gooBoss : e.stack ? TUNE.gooStack : e.box ? TUNE.gooBox : e.note ? TUNE.gooNote : TUNE.gooEat) * worth, e.x + 26, e.feet - 44);
   freeze = TUNE.hitStop / 2 / g.pace; jolt = Math.max(jolt, 0.5);
   tear(e, Math.ceil(TUNE.enemyScraps * (e.boss ? 2 : 0.5)));
   sound('eatPaper', SLIMES.indexOf(e.slime), g.link);
@@ -599,10 +621,10 @@ function chomp(e) {
 function land(dx, dy) {
   const p = slime, g = p.grapple;
   for (const e of foes.filter(e => e.caught && e !== g.target)) chomp(e);
-  const off = tooBig(g.target);   // he bounces back off a boss
+  const opens = g.target.sealed, off = tooBig(g.target);   // he bounces back off a boss or a closed box
   if (!off) { p.x = g.target.x; p.feet = g.target.feet; }
   chomp(g.target);
-  p.grapple = null; p.cool = now.grappleEvery; p.safe = Math.max(p.safe, 0.35);
+  p.grapple = null; p.cool = now.grappleEvery * (opens ? TUNE.boxAgain : 1); p.safe = Math.max(p.safe, 0.35);
   const slide = Math.min(g.speed, TUNE.pullMaxSpeed * 1.4) * TUNE.flingKeep * (off ? -1 : 1);
   p.mx = dx * slide; p.my = dy * slide;
   touch(p, 'down', 700);
@@ -610,9 +632,10 @@ function land(dx, dy) {
   if (now.landDamage > 0) { rings.push({ x: p.x, feet: p.feet, t: 0 }); sound('slam', 0.4 + now.landDamage / 40); }
   for (const o of foes.slice()) {
     const d = away(o, p) || 1, ox = (o.x - p.x) / d, oy = (o.feet - p.feet) / d;
-    if (d >= TUNE.shoveRange) continue;
+    if (d >= TUNE.shoveRange || (o.box && o === g.target)) continue;   // the box he just ripped open is enough for one landing
     push(o, ox, oy, (TUNE.shoveRange - d) * 0.8 + 10); o.rest = 0.25; o.jab = null;
-    if (now.landDamage > 0) hurtFoe(o, now.landDamage, ox, oy, TUNE.gooEat);   // pays like a meal
+    if (now.landDamage > 0 && o.sealed) ripBox(o);
+    else if (now.landDamage > 0) hurtFoe(o, now.landDamage, ox, oy, TUNE.gooEat);   // pays like a meal
   }
   if (g.healed >= 0.1) number(`+${Math.round(g.healed * 10) / 10} health`, p.x, p.feet - 88, 20, COLORS.text);
   if (g.combo > 1) number(`Combo x${g.combo}`, p.x, p.feet - 110, 22 + 2 * Math.min(g.combo, 10), COLORS.tongue);
@@ -644,7 +667,8 @@ function updateSpits(dt) {
     s.x += s.dx * step; s.feet += s.dy * step; s.left -= step;
     s.height += (12 - s.height) * (1 - Math.exp(-6 * dt));
     const hit = foes.find(e => !e.caught && away(e, s) < radius(e) + 6);
-    if (hit) {   // damage left over after a pop flies on to the next one
+    if (hit?.sealed) { bounceOff(hit, s); s.left = 0; }
+    else if (hit) {   // damage left over after a pop flies on to the next one
       const used = Math.min(s.damage, hit.health);
       s.damage -= used;
       if (s.damage < 0.01) s.left = 0;
@@ -890,7 +914,7 @@ function drawBanner() {
   if (down) {
     big = `Down in round ${round.n}`; small = `${clock(totals.time)}, best combo ${totals.combo}, pearls this run:`; pay = totals.pearls; shown = DOWN_TIME;
   } else if (round.cleared) { big = `Round ${round.n} cleared`; pay = round.paid; shown = TUNE.roundBreak; }
-  else { big = `Round ${round.n}`; small = isBossRound(round.n) ? 'Here comes a big one!' : round.n === TUNE.shooterFrom ? 'Watch out for paper planes!' : round.n === TUNE.stackFrom ? 'Stacks burst when popped, not when eaten' : ''; }
+  else { big = `Round ${round.n}`; small = isBossRound(round.n) ? 'Here comes a big one!' : round.n === TUNE.shooterFrom ? 'Watch out for paper planes!' : round.n === TUNE.stackFrom ? 'Stacks burst when popped, not when eaten' : round.n === TUNE.boxFrom ? 'Boxes have to be ripped open first' : ''; }
   ctx.globalAlpha = clamp(Math.min(t * 6, (shown - t) * 4), 0, 1);
   if (ctx.globalAlpha > 0) {
     const say = (str, x, y, size, color, weight) => {

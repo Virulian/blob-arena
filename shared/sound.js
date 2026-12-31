@@ -108,6 +108,9 @@ const SOUNDS = {
   eatPaper(a, color, link = 0) { crackle(a, 6, 0.13, 0.9); hiss(a, 1500, 500, 1.2, 0.1, 0.45); gulp(a, color, link); },
   // He hops out of the way.
   dodge(a) { tone(a, 'sine', 360, 920, 0.11, 0.24); hiss(a, 900, 2200, 1.5, 0.08, 0.12); },
+  // Spit bounces off cardboard, and a box gets ripped open.
+  tok(a) { tone(a, 'triangle', 210, 130, 0.06, 0.22); hiss(a, 800, 500, 2, 0.03, 0.12); },
+  ripBox(a) { hiss(a, 480, 1900, 1, 0.24, 0.6); crackle(a, 6, 0.22, 0.4); tone(a, 'triangle', 150, 70, 0.12, 0.35); },
   // A stack of notes bursts, and its pages fly.
   pages(a) { hiss(a, 900, 3600, 0.9, 0.16, 0.4); crackle(a, 7, 0.24, 0.35); },
   // A paper plane flicks a pellet.
