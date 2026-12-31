@@ -108,6 +108,8 @@ const SOUNDS = {
   eatPaper(a, color, link = 0) { crackle(a, 6, 0.13, 0.9); hiss(a, 1500, 500, 1.2, 0.1, 0.45); gulp(a, color, link); },
   // He hops out of the way.
   dodge(a) { tone(a, 'sine', 360, 920, 0.11, 0.24); hiss(a, 900, 2200, 1.5, 0.08, 0.12); },
+  // A stack of notes bursts, and its pages fly.
+  pages(a) { hiss(a, 900, 3600, 0.9, 0.16, 0.4); crackle(a, 7, 0.24, 0.35); },
   // A paper plane flicks a pellet.
   throw(a) { hiss(a, 2600, 900, 2, 0.07, 0.3); tone(a, 'triangle', 520, 260, 0.06, 0.12); },
   // It creases as it leans back, and swishes as it stabs.

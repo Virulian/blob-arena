@@ -124,6 +124,7 @@ function drawFoe(e) {
 
   ctx.save(); ctx.translate(x, y); ctx.rotate(turn); ctx.scale(size * small * long, size * small);
   const droop = clamp(e.soggy * TUNE.enemyDroop, 0, 1);
+  if (e.stack || e.note) { drawNotes(e, size, wide, turn, droop); ctx.restore(); return; }
   // A plane is a long dart with swept back wings, cut open at the back up to the fold it's held by.
   const reach = e.plane ? 1.5 : 1.22, tip = e.plane ? -1.05 : -0.88;
   const nose = [reach - 0.2 * droop - 0.3 * e.bent, (0.2 * droop + 0.6 * e.bent) * e.tilt], notch = [-0.45, 0], tail = [e.plane ? -0.85 : -1.08, 0];
@@ -167,8 +168,14 @@ function drawFoe(e) {
   }
   if (e.flash > 0) { outline(); ctx.fillStyle = `rgba(255, 255, 255, ${0.8 * e.flash})`; ctx.fill(); }
 
-  // The eyes sit on either side of the middle fold, wherever that bends to.
-  const fold = nose[1] * (0.32 - notch[0]) / (nose[0] - notch[0]), eyeball = e.jab !== null && !e.boss ? 1.6 : 1;
+  drawEyes(e, wide, nose[1] * (0.32 - notch[0]) / (nose[0] - notch[0]));
+  ctx.restore();
+  if (e.boss) drawBar(e.x, e.feet - 92, 96, 7, e.health / e.most);   // on the others you can see how wet they are
+}
+
+// On either side of the middle fold, wherever that bends to.
+function drawEyes(e, wide, fold) {
+  const eyeball = e.jab !== null && !e.boss ? 1.6 : 1;
   for (const side of [-1, 1]) {
     if (e.boss || e.jab !== null) {   // angry
       ctx.beginPath(); ctx.ellipse(0.3, fold + side * 0.24 * eyeball ** 0.5, 0.16 * eyeball, 0.11 * eyeball, side * 0.5, 0, 7); ctx.fillStyle = COLORS.enemyEdge; ctx.fill();
@@ -178,8 +185,37 @@ function drawFoe(e) {
     if (e.caught) { ctx.beginPath(); ctx.arc(0.3, fold + side * 0.25, 0.27, 0, 7); ctx.fillStyle = '#fff'; ctx.fill(); }
     ctx.beginPath(); ctx.arc(0.32, fold + side * 0.25 * Math.min(wide, 1), e.caught ? 0.12 : 0.135, 0, 7); ctx.fillStyle = INK; ctx.fill();
   }
-  ctx.restore();
-  if (e.boss) drawBar(e.x, e.feet - 92, 96, 7, e.health / e.most);   // on the others you can see how wet they are
+}
+
+// Square notes, one corner first: a single small one, or a messy pile of them.
+function drawNotes(e, size, wide, turn, droop) {
+  const edge = 2.2 / size, sheets = e.stack ? 5 : 1;
+  for (let i = 0; i < sheets; i++) {
+    const top = i === sheets - 1, up = (i - (sheets - 1) / 2) * 3.4 / size;   // piled up toward the top of the screen
+    ctx.save(); ctx.translate(-Math.sin(turn) * up, -Math.cos(turn) * up);
+    if (!top) ctx.rotate([0.2, -0.16, 0.1, -0.22][i] * (1 + 0.6 * e.flutter));
+    const nose = [1.15 - 0.3 * e.bent, 0.5 * e.bent * e.tilt], back = [-1.05, 0], bend = top ? droop : 0;
+    const corners = [-1, 1].map(side => {
+      const corner = [0, side * 1.08 * wide];
+      return { corner, front: between(corner, nose, 0.42 * bend), back: between(corner, back, 0.42 * bend) };
+    });
+    const [a, b] = corners;
+    const outline = () => { ctx.beginPath(); for (const [x, y] of [nose, b.front, b.back, back, a.back, a.front]) ctx.lineTo(x, y); ctx.closePath(); };
+    outline(); ctx.lineJoin = 'round'; ctx.lineWidth = edge; ctx.strokeStyle = COLORS.enemyEdge; ctx.stroke();
+    ctx.fillStyle = tint(e.slime, (top ? 0.72 : i % 2 ? 0.45 : 0.15) - 0.2 * e.soggy); ctx.fill();
+    if (top) {
+      ctx.save(); outline(); ctx.clip();
+      ctx.lineWidth = 1.2 / size; ctx.strokeStyle = tint(e.slime, 0, 0.55); ctx.beginPath();   // ruled lines
+      for (const x of e.stack ? [-0.62, -0.36, -0.1] : [-0.45, -0.1]) { ctx.moveTo(x, -1); ctx.lineTo(x, 1); }
+      ctx.stroke();
+      for (const s of e.spots) { ctx.beginPath(); ctx.ellipse(s.x, s.y * wide, s.size * 1.25, s.size, 0.6, 0, 7); ctx.fillStyle = tint(s.slime, 0.1, 0.6); ctx.fill(); }
+      ctx.restore();
+      if (bend > 0.03) for (const c of corners) facet(shade(e.slime, LIGHT, 1, 0.55), c.front, c.back, mirror(c.corner, c.front, c.back));
+      if (e.flash > 0) { outline(); ctx.fillStyle = `rgba(255, 255, 255, ${0.8 * e.flash})`; ctx.fill(); }
+      drawEyes(e, wide, nose[1] * 0.4);
+    }
+    ctx.restore();
+  }
 }
 
 // Paper crumpled into a ball: an uneven rim of creases around four in the middle.

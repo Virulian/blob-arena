@@ -8,6 +8,8 @@ Triangles hurt him with a jab: they lean back, aim at where he is heading, and s
 
 From round 3 there are paper planes too. They stay out of reach of his spit, circle him and throw paper pellets, so he has to get them with his tongue. He can dodge the pellets like he does a jab.
 
+From round 6 there are stacks of notes. A spit or two bursts one into four small quick notes, but his tongue gets it whole, for more goo.
+
 The wetter a triangle looks, the less health it has left: his slime stains it and its corners flop over. Only a boss has a health bar.
 
 A pop earns 1 goo and a meal earns 3. Goo buys upgrades in the shop under the arena. Both last one run. When he goes down the pearl shop opens, and the next run starts from round 1 when you press the button. Leaving the page is fine, the run goes on from the start of the same round.
@@ -26,4 +28,4 @@ Open `index.html` in a browser.
 - Show or hide the sliders: T. Click a group's name to open or close it
 - Try every upgrade at its highest level: Max upgrades, above the sliders. The same button puts your run and pearls back
 
-The fight is `game.js`, with its numbers in `TUNE` at the top. How the paper looks and hops is `paper.js`, and how the planes fly and throw is `plane.js`. The upgrades and the shop are `shop.js`, and the pearl shop is `pearls.js`. The slime, the sounds and the slider panel are in `../shared`.
+The fight is `game.js`, with its numbers in `TUNE` at the top. How the paper looks and hops is `paper.js`, how the planes fly and throw is `plane.js`, and how the stacks burst is `stack.js`. The upgrades and the shop are `shop.js`, and the pearl shop is `pearls.js`. The slime, the sounds and the slider panel are in `../shared`.

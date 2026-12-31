@@ -56,6 +56,15 @@ const TUNE = {
   shooterEvery: 4,
   shooterLean: 0.6,
   shotSpeed: 320,
+  // Stacks of notes, which burst into small ones when popped but not when eaten (see stack.js)
+  stackFrom: 6,            // the first round with them, 0 for never
+  stackShare: 0.1,
+  stackMost: 3,            // at the same time
+  stackNotes: 4,           // how many small ones come out
+  stackHealth: 0.15,       // compared to a triangle, like the rest of these. So low that a spit or two bursts it
+  stackSpeed: 0.7,
+  noteHealth: 0.3,
+  noteDamage: 0.4,
   // Paper (how they look and hop, see paper.js)
   enemyHop: 8,
   enemyHopTime: 0.28,
@@ -76,6 +85,8 @@ const TUNE = {
   // Goo, the money of a run (upgrades and their prices are in shop.js)
   gooPop: 1,
   gooEat: 3,
+  gooStack: 6,             // for eating a whole stack
+  gooNote: 1,              // for a small note, popped or eaten
   gooBoss: 30,
   priceScale: 1,           // 0 makes every upgrade free
   priceGrowth: 1.7,        // each level costs this many times the one before
@@ -147,6 +158,16 @@ const SLIDERS = {
     ['shooterLean', 'Lean back first', 0.05, 2, 0.05, seconds],
     ['shotSpeed', 'Pellet speed', 50, 800, 10, speed],
   ],
+  'Stacks of notes': [
+    ['stackFrom', 'First round (0 = never)', 0, 20, 1, plain],
+    ['stackShare', 'Share of the triangles', 0, 1, 0.01, percent],
+    ['stackMost', 'Most at once', 1, 30, 1, plain],
+    ['stackNotes', 'Small notes inside', 0, 12, 1, plain],
+    ['stackHealth', 'Health, next to a triangle', 0.05, 3, 0.05, percent],
+    ['stackSpeed', 'Speed, next to a triangle', 0.1, 2, 0.05, percent],
+    ['noteHealth', 'Health of a small note', 0.05, 2, 0.05, percent],
+    ['noteDamage', 'Damage of a small note', 0, 2, 0.05, percent],
+  ],
   'Paper look': [
     ['enemyHop', 'Hop height (0 = slide)', 0, 40, 1, px],
     ['enemyHopTime', 'Hop length', 0.1, 0.8, 0.01, seconds],
@@ -171,6 +192,8 @@ const SLIDERS = {
   'Goo': [
     ['gooPop', 'For popping one', 0, 20, 1, plain],
     ['gooEat', 'For eating one', 0, 50, 1, plain],
+    ['gooStack', 'For eating a whole stack', 0, 50, 1, plain],
+    ['gooNote', 'For a small note', 0, 20, 1, plain],
     ['priceScale', 'Prices (0 = free)', 0, 3, 0.1, percent],
     ['priceGrowth', 'Price rise per level', 1, 3, 0.05, v => `x ${v.toFixed(2)}`],
   ],
@@ -252,8 +275,8 @@ function updateRound(dt) {
 }
 
 const away = (a, b) => Math.hypot(a.x - b.x, a.feet - b.feet);
-const radius = e => (e.boss ? ENEMY_R * BOSS_SIZE : ENEMY_R);
-const bulk = e => radius(e) - ENEMY_R;   // how much closer its edge is than a normal triangle's
+const radius = e => ENEMY_R * (e.boss ? BOSS_SIZE : e.stack ? STACK_SIZE : e.note ? NOTE_SIZE : 1);
+const bulk = e => radius(e) - ENEMY_R;   // how much closer its edge is than a normal triangle's, less than 0 for a small note
 
 // --- Triangles -------------------------------------------------------------
 
@@ -269,12 +292,13 @@ function spawn(boss = false) {
     slime: colors[Math.floor(Math.random() * colors.length)],
     speed: boss ? 0.55 : 0.8 + Math.random() * 0.4, flank: Math.random() * 2 - 1, flash: 0, rest: 0, caught: false, ...makePaper(),
   });
-  if (!boss && wantsPlane()) makePlane(foes.at(-1));
+  if (boss) return;
+  if (wantsPlane()) makePlane(foes.at(-1)); else if (wantsStack()) makeStack(foes.at(-1));
 }
 
 // How far its point sticks out in a stab.
 const point = e => radius(e) * 1.3;
-const jabReach = e => TUNE.jabReach * (e.boss ? 1.2 : 1);
+const jabReach = e => TUNE.jabReach * (e.boss ? 1.2 : e.note ? 0.7 : 1);
 const leanTime = e => (e.plane ? TUNE.shooterLean : TUNE.jabLean * (e.boss ? 1.5 : 1));
 
 const aimed = e => e.jab >= leanTime(e) * 0.7;   // from here on it no longer turns with him
@@ -361,7 +385,8 @@ function hurtFoe(e, damage, dx, dy, pay = TUNE.gooPop) {
   if (e.health > 0) { sound('hit'); return; }
   foes.splice(foes.indexOf(e), 1);
   totals.popped++;
-  earn(e.boss ? TUNE.gooBoss : pay, e.x, e.feet - 34);
+  earn(e.boss ? TUNE.gooBoss : e.note ? TUNE.gooNote : pay, e.x, e.feet - 34);
+  if (e.stack) burstStack(e);
   tear(e, TUNE.enemyScraps * (e.boss ? 5 : 1), dx, dy);
   burst(e.x, e.feet - 12, shade(slime.slime, MAIN), 4);
   sound('rip');
@@ -564,7 +589,7 @@ function chomp(e) {
   const healed = clamp(now.mealHeal * worth, 0, now.health - p.health);
   p.health += healed; g.healed += healed;
   totals.combo = Math.max(totals.combo, g.combo);
-  earn((e.boss && !mouthful ? TUNE.gooBoss : TUNE.gooEat) * worth, e.x + 26, e.feet - 44);
+  earn((e.boss && !mouthful ? TUNE.gooBoss : e.stack ? TUNE.gooStack : e.note ? TUNE.gooNote : TUNE.gooEat) * worth, e.x + 26, e.feet - 44);
   freeze = TUNE.hitStop / 2 / g.pace; jolt = Math.max(jolt, 0.5);
   tear(e, Math.ceil(TUNE.enemyScraps * (e.boss ? 2 : 0.5)));
   sound('eatPaper', SLIMES.indexOf(e.slime), g.link);
@@ -865,7 +890,7 @@ function drawBanner() {
   if (down) {
     big = `Down in round ${round.n}`; small = `${clock(totals.time)}, best combo ${totals.combo}, pearls this run:`; pay = totals.pearls; shown = DOWN_TIME;
   } else if (round.cleared) { big = `Round ${round.n} cleared`; pay = round.paid; shown = TUNE.roundBreak; }
-  else { big = `Round ${round.n}`; small = isBossRound(round.n) ? 'Here comes a big one!' : round.n === TUNE.shooterFrom ? 'Watch out for paper planes!' : ''; }
+  else { big = `Round ${round.n}`; small = isBossRound(round.n) ? 'Here comes a big one!' : round.n === TUNE.shooterFrom ? 'Watch out for paper planes!' : round.n === TUNE.stackFrom ? 'Stacks burst when popped, not when eaten' : ''; }
   ctx.globalAlpha = clamp(Math.min(t * 6, (shown - t) * 4), 0, 1);
   if (ctx.globalAlpha > 0) {
     const say = (str, x, y, size, color, weight) => {
