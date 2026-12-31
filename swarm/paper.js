@@ -29,6 +29,7 @@ function updatePaper(e, dt, pace) {
   e.soggy += (1 - e.health / e.most - e.soggy) * (1 - Math.exp(-12 * dt));
   e.flutter *= Math.exp(-5 * dt); e.bent *= Math.exp(-4 * dt);
   if (e.caught) { e.lift *= Math.exp(-20 * dt); return; }
+  if (e.plane) { e.lift += (HOVER + 2.5 * Math.sin(e.age * 3.2) - 5 * e.soggy - e.lift) * (1 - Math.exp(-6 * dt)); return; }
   if (pace > 0 || e.hop >= ON_FLOOR) e.hop += dt / TUNE.enemyHopTime * (pace || 1);   // always lands first
   if (e.hop >= 1) { e.hop = pace > 0 ? e.hop % 1 : 0; e.tilt = -e.tilt; }
   const air = clamp((e.hop - ON_FLOOR) / (1 - ON_FLOOR), 0, 1);
@@ -112,7 +113,8 @@ function drawFoe(e) {
       long = 1 - 0.45 * k; wide = 1 + 0.35 * k; turn += 0.1 * k * Math.sin(e.age * 80);
       x -= Math.cos(e.angle) * size * 0.8 * k; y -= Math.sin(e.angle) * size * 0.8 * k;
     } else { long = 1.45; wide = 0.6; }
-  } else if (TUNE.enemyHop > 0) {   // the wings fold up in the air and slap down flat on landing
+  } else if (e.plane) wide = 0.92 + 0.1 * Math.sin(e.age * 2.3);   // rocks on the air
+  else if (TUNE.enemyHop > 0) {   // the wings fold up in the air and slap down flat on landing
     wide = air > 0 ? 1 - 0.34 * Math.sin(air * Math.PI) : 1 + 0.14 * (1 - e.hop / ON_FLOOR);
     turn += e.tilt * 0.13 * Math.sin(air * Math.PI);
   }
@@ -122,23 +124,27 @@ function drawFoe(e) {
 
   ctx.save(); ctx.translate(x, y); ctx.rotate(turn); ctx.scale(size * small * long, size * small);
   const droop = clamp(e.soggy * TUNE.enemyDroop, 0, 1);
-  const nose = [1.22 - 0.2 * droop - 0.3 * e.bent, (0.2 * droop + 0.6 * e.bent) * e.tilt], notch = [-0.45, 0], tail = [-1.08, 0];
+  // A plane is a long dart with swept back wings, cut open at the back up to the fold it's held by.
+  const reach = e.plane ? 1.5 : 1.22, tip = e.plane ? -1.05 : -0.88;
+  const nose = [reach - 0.2 * droop - 0.3 * e.bent, (0.2 * droop + 0.6 * e.bent) * e.tilt], notch = [-0.45, 0], tail = [e.plane ? -0.85 : -1.08, 0];
   // The light comes from the top left, so the folds brighten and darken as it turns.
   const light = side => 0.52 - side * 0.1 + 0.36 * side * (Math.sin(turn) * 0.5 - Math.cos(turn) * 0.87) - 0.2 * e.soggy;
   const wings = [-1, 1].map(side => {
-    const corner = [-0.88, side * wide], front = between(corner, nose, 0.42 * droop), back = between(corner, notch, 0.75 * droop);
-    return { side, corner, front, back };
+    const corner = [tip, side * wide], inner = e.plane ? [-0.6, side * 0.2] : notch;
+    const front = between(corner, nose, 0.42 * droop), back = between(corner, inner, 0.75 * droop);
+    return { side, corner, inner, front, back };
   });
   const [a, b] = wings;
 
   const outline = () => {
     ctx.beginPath();
-    for (const [px, py] of [nose, b.front, b.back, tail, a.back, a.front]) ctx.lineTo(px, py);
+    for (const [px, py] of e.plane ? [nose, b.front, b.back, b.inner, tail, a.inner, a.back, a.front] : [nose, b.front, b.back, tail, a.back, a.front]) ctx.lineTo(px, py);
     ctx.closePath();
   };
   outline(); ctx.lineJoin = 'round'; ctx.lineWidth = (e.boss ? 4 : 2.4) / size; ctx.strokeStyle = COLORS.enemyEdge; ctx.stroke();
-  facet(tint(e.slime, 0.95 - 0.3 * e.soggy), a.back, notch, b.back, tail);
-  for (const w of wings) facet(tint(e.slime, light(w.side)), nose, w.front, w.back, notch);
+  if (!e.plane) facet(tint(e.slime, 0.95 - 0.3 * e.soggy), a.back, notch, b.back, tail);
+  for (const w of wings) facet(tint(e.slime, light(w.side)), nose, w.front, w.back, w.inner);
+  if (e.plane) facet(tint(e.slime, 0.12), nose, a.inner, tail, b.inner);
   if (e.spots.length) {
     ctx.save(); outline(); ctx.clip();
     for (const s of e.spots) {

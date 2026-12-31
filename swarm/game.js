@@ -45,6 +45,17 @@ const TUNE = {
   jabReach: 58,
   jabLean: 0.5,
   jabRest: 0.8,
+  // Paper planes, which keep away from him and throw pellets (see plane.js)
+  shooterFrom: 3,          // the first round with them, 0 for never
+  shooterShare: 0.15,
+  shooterMost: 4,          // at the same time
+  shooterKeep: 240,        // further than he can spit, closer than he can grapple
+  shooterSpeed: 130,
+  shooterHealth: 0.7,      // compared to a triangle
+  shooterDamage: 0.7,
+  shooterEvery: 4,
+  shooterLean: 0.6,
+  shotSpeed: 320,
   // Paper (how they look and hop, see paper.js)
   enemyHop: 8,
   enemyHopTime: 0.28,
@@ -124,6 +135,18 @@ const SLIDERS = {
     ['jabLean', 'Lean back first', 0.05, 1.5, 0.05, seconds],
     ['jabRest', 'Rest after', 0, 3, 0.1, seconds],
   ],
+  'Paper planes': [
+    ['shooterFrom', 'First round (0 = never)', 0, 20, 1, plain],
+    ['shooterShare', 'Share of the triangles', 0, 1, 0.01, percent],
+    ['shooterMost', 'Most at once', 1, 30, 1, plain],
+    ['shooterKeep', 'Keeps this far away', 60, 500, 10, px],
+    ['shooterSpeed', 'Speed', 20, 400, 5, speed],
+    ['shooterHealth', 'Health, next to a triangle', 0.1, 3, 0.05, percent],
+    ['shooterDamage', 'Damage, next to a jab', 0, 3, 0.05, percent],
+    ['shooterEvery', 'Time between throws', 0.3, 10, 0.1, seconds],
+    ['shooterLean', 'Lean back first', 0.05, 2, 0.05, seconds],
+    ['shotSpeed', 'Pellet speed', 50, 800, 10, speed],
+  ],
   'Paper look': [
     ['enemyHop', 'Hop height (0 = slide)', 0, 40, 1, px],
     ['enemyHopTime', 'Hop length', 0.1, 0.8, 0.01, seconds],
@@ -176,7 +199,7 @@ const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 
 let mode = 'title';        // title | play | paused | shop (a run is over, and the next one waits for the button)
-let slime, foes, spits, trail, rings, wake, bits, scraps, wads, numbers, spawnIn, freeze, jolt, totals;
+let slime, foes, spits, shots, trail, rings, wake, bits, scraps, wads, numbers, spawnIn, freeze, jolt, totals;
 let round;   // { n, left, total, boss, t, cleared }: left still have to arrive, t runs since it began or was cleared
 
 // The slime's place on the floor is (x, feet). His middle, slime.y, is above that by his
@@ -194,7 +217,7 @@ function reset() {
     act: null, t: 0, grapple: null, inside: drawWads,
     dodge: null, dodgeIn: 0,
   });
-  foes = []; spits = []; trail = []; rings = []; wake = []; bits = []; scraps = []; wads = []; numbers = [];
+  foes = []; spits = []; shots = []; trail = []; rings = []; wake = []; bits = []; scraps = []; wads = []; numbers = [];
   freeze = 0; jolt = 0;
   totals = { time: 0, eaten: 0, popped: 0, combo: 0, pearls: 0 };
   startRound(runRound);
@@ -246,12 +269,13 @@ function spawn(boss = false) {
     slime: colors[Math.floor(Math.random() * colors.length)],
     speed: boss ? 0.55 : 0.8 + Math.random() * 0.4, flank: Math.random() * 2 - 1, flash: 0, rest: 0, caught: false, ...makePaper(),
   });
+  if (!boss && wantsPlane()) makePlane(foes.at(-1));
 }
 
 // How far its point sticks out in a stab.
 const point = e => radius(e) * 1.3;
 const jabReach = e => TUNE.jabReach * (e.boss ? 1.2 : 1);
-const leanTime = e => TUNE.jabLean * (e.boss ? 1.5 : 1);
+const leanTime = e => (e.plane ? TUNE.shooterLean : TUNE.jabLean * (e.boss ? 1.5 : 1));
 
 const aimed = e => e.jab >= leanTime(e) * 0.7;   // from here on it no longer turns with him
 
@@ -271,7 +295,7 @@ function updateJab(e, dt) {
   const step = jabReach(e) / STAB_TIME * dt, cos = Math.cos(e.angle), sin = Math.sin(e.angle);
   e.x += cos * step; e.feet += sin * step;
   const hit = p.safe <= 0 && !p.grapple && Math.hypot(e.x + cos * point(e) - p.x, e.feet + sin * point(e) - p.feet) < BLOB_R;
-  if (hit) hurtSlime(e, cos, sin);
+  if (hit) { hurtSlime(e.damage, cos, sin); push(e, -cos, -sin, 40); }
   if (hit || e.jab >= lean + STAB_TIME) { e.jab = null; e.bent = 1; e.rest = TUNE.jabRest; }
 }
 
@@ -291,6 +315,7 @@ function updateFoes(dt) {
     e.x += e.pushX * dt; e.feet += e.pushY * dt; e.pushX *= fade; e.pushY *= fade;
     e.rest = Math.max(0, e.rest - dt);
     const d = away(p, e) || 1, dx = (p.x - e.x) / d, dy = (p.feet - e.feet) / d;
+    if (e.plane) { if (e.rest <= 0) updatePlane(e, dt, d, dx, dy, down); updatePaper(e, dt, 0); continue; }
     // From far off each heads for its own side of him, so they surround him instead of queueing up.
     const jabbing = e.jab !== null, aiming = !jabbing || !aimed(e);
     const turn = (jabbing ? aimJab(e).angle : Math.atan2(dy, dx) + e.flank * clamp((d - 70) / 200, 0, 1)) - e.angle;
@@ -344,13 +369,13 @@ function hurtFoe(e, damage, dx, dy, pay = TUNE.gooPop) {
 
 // --- What the slime does ---------------------------------------------------
 
-function hurtSlime(e, dx, dy) {
+// dx, dy: which way it knocks him, and how hard.
+function hurtSlime(damage, dx, dy, knock = 1) {
   const p = slime;
-  p.health = Math.max(0, p.health - e.damage);
+  p.health = Math.max(0, p.health - damage);
   p.flash = 1; p.safe = 0.6; p.squashV -= 5; p.dodge = null;
-  p.mx += dx * 160; p.my += dy * 160;
-  push(e, -dx, -dy, 40); e.rest = 0.5;
-  number(`-${e.damage}`, p.x, p.feet - 62, 26, COLORS.tongue);
+  p.mx += dx * 160 * knock; p.my += dy * 160 * knock;
+  number(`-${damage}`, p.x, p.feet - 62, 26, COLORS.tongue);
   sound('hurt');
   if (p.health > 0) return;
   p.act = 'down'; p.t = 0; p.dizzy = DOWN_TIME - 0.4; p.dentV += 14;
@@ -397,29 +422,36 @@ function steer(dt) {
   return length < 0.25 ? [0, 0] : [x / Math.max(length, 1), y / Math.max(length, 1)];
 }
 
-// The jab that is about to hit him, if he keeps going like this.
+// The jab or pellet that is about to hit him, if he keeps going like this: who it comes
+// from, its direction, and if it's time to hop.
 function findThreat() {
   const p = slime;
   let threat = null, soonest = Infinity;
   for (const e of foes) {
     const wait = leanTime(e) - e.jab;
-    if (e.jab === null || wait < 0 || wait < p.safe - STAB_TIME || wait > soonest) continue;
+    if (e.plane || e.jab === null || wait < 0 || wait < p.safe - STAB_TIME || wait > soonest) continue;
     const x = p.x + p.mx * wait - e.x, y = p.feet + p.my * wait - e.feet, cos = Math.cos(e.angle), sin = Math.sin(e.angle);
     const along = x * cos + y * sin, off = Math.abs(y * cos - x * sin);
-    if (along > -BLOB_R && along < point(e) + jabReach(e) + BLOB_R && off < BLOB_R + 6) { threat = e; soonest = wait; }
+    if (along > -BLOB_R && along < point(e) + jabReach(e) + BLOB_R && off < BLOB_R + 6) { threat = { from: e, angle: e.angle, now: aimed(e) }; soonest = wait; }
+  }
+  for (const s of shots) {
+    const wait = Math.max((p.x - s.x) * s.dx + (p.feet - s.feet) * s.dy - BLOB_R, 0) / TUNE.shotSpeed;
+    if (wait > 0.45 || wait > soonest || wait < p.safe || (p.x - s.x) * s.dx + (p.feet - s.feet) * s.dy < 0) continue;
+    const off = Math.abs((p.feet + p.my * wait - s.feet) * s.dx - (p.x + p.mx * wait - s.x) * s.dy);
+    if (off < BLOB_R + 6) { threat = { from: s, angle: s.angle, now: wait < 0.2 }; soonest = wait; }
   }
   return threat;
 }
 
-// Hops to one side of the jab, whichever has more room.
-function startDodge(e) {
+// Hops to one side of it, whichever has more room.
+function startDodge({ from, angle }) {
   const p = slime, room = side => {
-    const x = p.x - Math.sin(e.angle) * side * TUNE.dodge, y = p.feet + Math.cos(e.angle) * side * TUNE.dodge;
+    const x = p.x - Math.sin(angle) * side * TUNE.dodge, y = p.feet + Math.cos(angle) * side * TUNE.dodge;
     const wall = Math.min(x - EDGE, ROOM_W - EDGE - x, y - EDGE - 14, ROOM_H - 12 - y);
-    return Math.min(wall < 0 ? wall * 5 : 100, ...foes.filter(o => o !== e).map(o => Math.hypot(o.x - x, o.feet - y) - bulk(o)));
+    return Math.min(wall < 0 ? wall * 5 : 100, ...foes.filter(o => o !== from).map(o => Math.hypot(o.x - x, o.feet - y) - bulk(o)));
   };
   const side = room(1) > room(-1) ? 1 : -1;
-  p.dodge = { t: 0, x: -Math.sin(e.angle) * side, y: Math.cos(e.angle) * side, from: e };
+  p.dodge = { t: 0, x: -Math.sin(angle) * side, y: Math.cos(angle) * side, from };
   p.dodgeIn = TUNE.dodgeEvery; p.hopT = 0; p.squashV -= 4;
   sound('dodge');
 }
@@ -473,7 +505,7 @@ function updateGrapple(dt) {
     if (!others.length) { startGrapple(g.combo, g.link); return; }
     g.target = others[0];
   }
-  const e = g.target, dx = e.x - p.x, dy = e.feet - 12 - p.y, d = Math.hypot(dx, dy) || 1;
+  const e = g.target, dx = e.x - p.x, dy = e.feet - 12 - e.lift - p.y, d = Math.hypot(dx, dy) || 1;
   p.coilX = p.mawX = dx / d; p.coilY = p.mawY = dy / d;
   p.gazeX = p.mawX; p.gazeY = p.mawY;
   if (g.phase === 'out') {
@@ -569,7 +601,7 @@ function spit() {
   let target = null, d = TUNE.spitRange;
   for (const e of foes) if (away(p, e) - bulk(e) < d) { target = e; d = away(p, e) - bulk(e); }
   if (!target) return;
-  const ahead = target.rest > 0 || target.jab !== null ? 0 : d / TUNE.spitSpeed * TUNE.enemySpeed * target.speed;
+  const ahead = target.rest > 0 || target.jab !== null ? 0 : d / TUNE.spitSpeed * (target.plane ? Math.hypot(target.vx, target.vy) : TUNE.enemySpeed * target.speed);
   const dx = target.x + Math.cos(target.angle) * ahead - p.x, dy = target.feet + Math.sin(target.angle) * ahead - p.feet;
   const length = Math.hypot(dx, dy) || 1;
   p.aimX = dx / length; p.aimY = dy / length; p.aiming = 0.25;
@@ -617,11 +649,11 @@ function updatePlayer(dt) {
       if (!p.dodge && p.cool <= 0) startGrapple(0);
       if (!p.dodge && !p.grapple && p.spitIn <= 0) spit();
     }
-    // He sees the jab coming, eyes wide, and hops once it can't turn after him anymore.
+    // He sees a jab or a pellet coming, eyes wide, and hops at the last moment.
     const threat = p.grapple || p.dodge || p.dodgeIn > 0 || TUNE.dodge === 0 ? null : findThreat();
-    if (threat && aimed(threat)) startDodge(threat);
+    if (threat?.now) startDodge(threat);
     if (p.grapple) updateGrapple(dt); else if (p.dodge) updateDodge(dt); else walk(dt);
-    const scare = p.dodge ? p.dodge.from : threat;
+    const scare = p.dodge ? p.dodge.from : threat?.from;
     if (scare) { p.startled = true; lookAt(scare); }
   }
 
@@ -675,6 +707,7 @@ function update(dt) {
   updatePlayer(dt);
   updateFoes(dt);
   updateSpits(dt);
+  updateShots(dt);
   updateRound(dt);
   autoBuy(dt);
   updateSlime(slime, dt);
@@ -740,7 +773,7 @@ function drawBar(x, y, w, h, share) {
 function drawTongue() {
   const p = slime, g = p.grapple;
   if (!g) return;
-  const x = g.phase === 'out' ? p.x + p.mawX * g.reach : g.target.x, y = g.phase === 'out' ? p.y + p.mawY * g.reach : g.target.feet - 12;
+  const x = g.phase === 'out' ? p.x + p.mawX * g.reach : g.target.x, y = g.phase === 'out' ? p.y + p.mawY * g.reach : g.target.feet - 12 - g.target.lift;
   ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(x, y);
   ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.strokeStyle = COLORS.tongue; ctx.stroke(); ctx.lineCap = 'butt';
   ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fillStyle = COLORS.tongue; ctx.fill();
@@ -799,6 +832,7 @@ function draw() {
     ctx.lineWidth = 1.5; ctx.strokeStyle = PALE; ctx.stroke();
     ctx.restore();
   }
+  drawShots();
   drawScraps(false);
   for (const b of bits) {
     ctx.globalAlpha = clamp(b.life * 2.5, 0, 1);
@@ -831,7 +865,7 @@ function drawBanner() {
   if (down) {
     big = `Down in round ${round.n}`; small = `${clock(totals.time)}, best combo ${totals.combo}, pearls this run:`; pay = totals.pearls; shown = DOWN_TIME;
   } else if (round.cleared) { big = `Round ${round.n} cleared`; pay = round.paid; shown = TUNE.roundBreak; }
-  else { big = `Round ${round.n}`; small = isBossRound(round.n) ? 'Here comes a big one!' : ''; }
+  else { big = `Round ${round.n}`; small = isBossRound(round.n) ? 'Here comes a big one!' : round.n === TUNE.shooterFrom ? 'Watch out for paper planes!' : ''; }
   ctx.globalAlpha = clamp(Math.min(t * 6, (shown - t) * 4), 0, 1);
   if (ctx.globalAlpha > 0) {
     const say = (str, x, y, size, color, weight) => {
